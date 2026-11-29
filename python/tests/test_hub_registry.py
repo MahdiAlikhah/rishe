@@ -19,10 +19,17 @@ def _strings(text):
 
 class RegistryParityTest(unittest.TestCase):
     def test_models_match_the_rust_table(self):
-        values = _strings(_block("MODELS"))
+        # The size is the fifth field and is a bare integer, so it is read
+        # alongside each name's four strings rather than through `_strings`.
+        block = _block("MODELS")
+        entries = re.findall(
+            r'\(\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*([0-9_]+),?\s*\)',
+            block,
+            re.S,
+        )
         parsed = {
-            values[i]: hub.Model(values[i + 1], values[i + 2], values[i + 3])
-            for i in range(0, len(values), 4)
+            name: hub.Model(url, sha, filename, int(size.replace("_", "")))
+            for name, url, sha, filename, size in entries
         }
         self.assertEqual(parsed, hub.MODELS)
 

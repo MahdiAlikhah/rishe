@@ -144,6 +144,22 @@ class PackCacheTest(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     hub.path("ner-compact")
 
+    def test_a_directory_at_the_cache_path_is_not_a_cached_model(self):
+        """`cached` used `exists()`, so a directory counted as a pulled model.
+
+        `hub path` then returned the directory with exit 0 while the Rust binary
+        exited 1, and `hub verify` leaked a PermissionError where the contract
+        says the word `invalid` goes to stdout.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            with patch.dict(os.environ, {"RISHE_HOME": root}):
+                target = Path(root) / "models" / "rishe-embed-fa-300-v2.rvec"
+                target.mkdir(parents=True)
+                self.assertIsNone(hub.cached("rishe-embed-fa-300-v2"))
+                with self.assertRaises(FileNotFoundError):
+                    hub.path("rishe-embed-fa-300-v2")
+                self.assertIsNone(hub.info("rishe-embed-fa-300-v2"))
+
     def test_remove_and_info_see_a_partial_model_download(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {"RISHE_HOME": root}):

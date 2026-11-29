@@ -122,6 +122,8 @@ for entity in pipe.ner("سرلشگر فیروزآبادی به پادشاه عر
 - [کلاس‌های سازگار](https://github.com/MahdiAlikhah/rishe/blob/main/docs/compat.md)
 - [بنچمارک‌ها](https://github.com/MahdiAlikhah/rishe/blob/main/docs/BENCHMARKS.md)
 - [کارت‌های مدل](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_CARDS.md)
+- [بردارها و جست‌وجوی معنایی](https://github.com/MahdiAlikhah/rishe/blob/main/docs/embeddings.md)
+- [فهرست مستندات](https://github.com/MahdiAlikhah/rishe/blob/main/docs/index.md)
 - [README انگلیسی](https://github.com/MahdiAlikhah/rishe/blob/main/README.md)
 
 ## مجوز

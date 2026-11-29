@@ -1,8 +1,10 @@
 # Model cards
 
-Cards for the embedding packs and the dependency parser. The comparisons
-between packs, and against other libraries, are in
-[MODEL_BENCHMARKS.md](MODEL_BENCHMARKS.md).
+Cards for the embedding packs and the dependency parser. The task packs
+(`pos-compact`, `ner-compact`, `ezafe-compact`, `merged-compact`) and the two
+contextual encoders have no card; their accuracy is reported in
+[MODEL_BENCHMARKS.md](MODEL_BENCHMARKS.md), which also holds the comparisons
+between packs and against other libraries.
 
 | pack | release | task | download | license |
 |---|---:|---|---:|---|

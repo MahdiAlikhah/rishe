@@ -9,6 +9,81 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.0.14] - 2026-11-29
+
+### Fixed
+
+- A masker could invent a `<URL>` or `<EMAIL>` again, through a new door. The
+  swap-back protects the placeholders with Persian letters absent from the text,
+  but `html` *decodes* `&#1587;` into `س` and `diacritics` composes `ا` + maddah
+  into `آ`, so a masker could write a character only to have it read back as a
+  stand-in. Two of the 42 candidates (`ا`, `ر`) fabricated a placeholder as a
+  bare entity, and any escaped word containing one — `&#1587;&#1604;&#1575;&#1605;`
+  (سلام), `کتاب`, `ایران`, `روزنامه`, `مردم` — was corrupted. The characters an
+  op can produce are now excluded from the stand-in pool.
+- `mask` output depended on masker order: `&#1587;` is both "a hashtag at `#`"
+  and "an HTML reference", so whichever masker ran first won and the documented
+  default order deleted the escaped letter. `hashtag`/`mention` now decline a
+  sigil immediately preceded by `&`, which `html` owns.
+- Normalizing twice differed from normalizing once when a space preceded a lone
+  carriage return: the CR branch pushed a newline without stripping the space the
+  run before it emitted, so `spacing("a \rb")` gave `a \nb` and then `a\nb`.
+  Old-Mac line endings and some PDF/Word exports hit it, and a caller that
+  normalizes an already-normalized field for indexing got a different key.
+- `hub unlock` could not clear the lock a killed *pack* pull leaves. A pack
+  downloads every file with its own lock inside the pack directory, and `unlock`
+  only looked beside the shared manifest, so the documented recovery command
+  printed `no lock` and the retry stayed blocked for an hour.
+- `hub list` reported a file of the published length as `cached` without ever
+  hashing it, while `hub verify` called the same file `invalid`. The size check
+  is still one `stat` — it now says `cached (unverified)`, so the word names the
+  check that ran.
+- Python exited 120 — a crash status `docs/errors.md` does not define — whenever
+  a reader closed stdout. The guard sat in `if __name__ == "__main__"`, which only
+  `python -m rishe.cli` reaches, so `python -m rishe`, the installed console
+  script and `-h`/`--version` (argparse raises `SystemExit`) all leaked the
+  shutdown flush. The guard is in `main()` now, and the test covers the three
+  entry points users actually invoke instead of the one they never do.
+- Python `hub.cached` used `exists()`, so a directory at a model's cache path
+  counted as a pulled model: `hub path` handed back the directory with exit 0 and
+  `hub verify` leaked a `PermissionError` where the contract puts `invalid` on
+  stdout. It uses `is_file()` like the Rust side, and all four `hub` statuses
+  match again.
+- Python accepted `--top -1` and `--maskers ""` on ten of twelve subcommands:
+  both checks lived inside the `similar`, `mask` and `serve` branches even though
+  both flags are injected into every subcommand. An invalid command line exited 0
+  and printed normal output. Both checks run once, before dispatch.
+- Python accepted abbreviated flags on the `hub` family: `allow_abbrev` is a
+  per-parser setting and the loop that turns it off skipped `hub`, so
+  `hub pull --sha <digest> <url>` matched `--sha256` and opened a connection
+  where the Rust binary refuses the command line before any I/O.
+
+### Documentation
+
+- The embeddings tour moved out of the root README into
+  [docs/embeddings.md](docs/embeddings.md), leaving a short summary and a link.
+  The README is now a landing page (205 → 130 lines) instead of introducing
+  static vectors, MIRACL and cross-encoder reranking before the quick start.
+  No prose was dropped; the moved text keeps its measured figures.
+- `docs/index.md` existed but no README linked it, so it was reachable only from
+  the changelog. All four READMEs now link it, and it links the new embeddings
+  guide, making it the documentation index it was written to be.
+- The PyPI and crates.io READMEs were trimmed where they repeated themselves
+  rather than the docs: the Python model-pack block listed all four packs twice
+  and the crates quickstart re-listed every `Pipeline` method that docs.rs
+  documents. PyPI 330 → 298 lines, crates 218 → 194. Every API name that was cut
+  is still documented in `docs/api.md`, the `.pyi` stub or docs.rs, and the
+  rewritten Rust block was compiled before removing it.
+
+### Performance
+
+- `hub list` hashed every cached model to decide whether to print `cached`,
+  so one word cost the size of the cache: 1.4 s with the 2.2 GiB
+  `hazm-fasttext-300` cached, and 2.0 s in Python. The registry now carries
+  each published size, so the status is one `stat` — 84 ms and 56 ms on the
+  same cache. A wrong size still reads as `corrupt`, and `hub verify` is
+  still the command that checks the digest.
+
 ## [1.0.13] - 2026-11-28
 
 ### Fixed
@@ -1518,7 +1593,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.13...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...HEAD
+[1.0.14]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.11...v1.0.12
 [1.0.11]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.10...v1.0.11

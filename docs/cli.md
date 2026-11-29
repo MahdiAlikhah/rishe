@@ -163,6 +163,9 @@ Models land in `$RISHE_HOME/models` or `~/.cache/rishe/models`, and
 `rishe.hub.path(name)` returns the local path for
 `rishe.Embeddings(...)`.
 
+`hub list` reads one `stat` per model, so a file of the published length that is not
+that model shows as `cached (unverified)`; only `hub verify` hashes the file.
+
 An interrupted pull leaves a `<file>.part` next to the cache file, or a
 half-filled pack directory. The next `hub pull` resumes from it — and starts over
 from zero if that prefix turns out not to belong to the remote object — `hub list`

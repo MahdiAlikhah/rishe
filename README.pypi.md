@@ -199,56 +199,26 @@ clone does not fetch them); see `scripts/pull_test_packs.py`.
 
 POS, NER, ezafe and dependency parsing are separate, checksum-verified
 downloads. They run inside the package without ONNX Runtime or a Python ML
-stack. The depparse pack is `depparse-compact` and carries its own CC BY-SA
-4.0 notice.
+stack.
 
 ```bash
-rishe hub pull pos-compact
-rishe hub pull ner-compact
-rishe hub pull ezafe-compact
-rishe hub pull depparse-compact
+rishe hub pull pos-compact        # also ner-compact, ezafe-compact, depparse-compact
 ```
 
 ```python
 from rishe import Pipeline, hub
 
-pipe = Pipeline(
-    pos_pack=hub.path("pos-compact"),
-    ner_pack=hub.path("ner-compact"),
-    ezafe_pack=hub.path("ezafe-compact"),
-)
-
+pipe = Pipeline(pos_pack=hub.path("pos-compact"))
 for token in pipe.pos("کتاب‌های خوب را به دوستانم می‌دهم."):
     print(token.text, token.tag, token.start, token.end)
 
-for entity in pipe.ner("سرلشگر فیروزآبادی به پادشاه عربستان گفت."):
-    print(entity.text, entity.label, entity.start, entity.end)
-
-for token in pipe.ezafe("کتابخانه مرکزی دانشگاه شریف"):
-    print(token.text, token.tag, token.start, token.end)
-
-parser = Pipeline(depparse_pack=hub.path("depparse-compact"))
-for item in parser.depparse("کتاب‌های خوب را به دوستانم می‌دهم."):
-    print(item.text, item.head, item.relation)
-
-pipe.pos_batch(["کتاب‌های خوب", "خوب است"])
 pipe.ner_batch(["فیروزآبادی گفت.", "عربستان جای خوبی است."])
-pipe.ezafe_batch(["کتابخانه مرکزی", "دانشگاه شریف"])
 ```
 
-`TaggedToken` has `text`, `tag`, `start` and `end`; `Entity` has `text`,
-`label`, `start` and `end`; `Dependency` has `text`, `head`, `relation`,
-`start` and `end`. Start/end are character offsets; `head` is zero-based or
-`None` for the root. The lower-level
-`ModelPack` class is still available when you want one task:
-
-```python
-from rishe import ModelPack, hub
-
-pack = ModelPack(hub.path("pos-compact"))
-pack.tags("کتاب‌های خوب")   # typed TaggedToken list
-pack.tags_from_words(["کتاب‌های", "خوب"])  # tuple output
-```
+`Pipeline` takes `pos_pack=`, `ner_pack=`, `ezafe_pack=` and `depparse_pack=`,
+and each has a `_batch` form. `TaggedToken` and `Entity` expose `text`, `tag` or
+`label`, and character `start`/`end`; `Dependency` adds `head` (zero-based) and
+`relation`. The lower-level `ModelPack` class handles one task directly.
 
 ## Embeddings
 
@@ -261,9 +231,7 @@ from rishe import Embeddings, hub
 
 emb = Embeddings(hub.path("rishe-embed-fa-300-v2"))
 emb.dim, len(emb), emb.dtype           # 300, 68144, 'f16'
-emb.vector("کتاب")                     # list[float] or None
 emb.similarity("کتاب", "خوب")           # cosine similarity
-emb.sentence_vector("این کتاب خوب است") # mean of in-vocab token vectors
 emb.sentence_similarity("این کتاب خوب است", "کتاب خوبی بود")
 emb.most_similar("کتاب", 5)            # [(word, cosine), ...]
 ```
@@ -310,6 +278,8 @@ rishe hub remove pos-compact
 - [Benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/BENCHMARKS.md)
 - [Model-pack benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_BENCHMARKS.md)
 - [Model cards](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_CARDS.md)
+- [Embeddings](https://github.com/MahdiAlikhah/rishe/blob/main/docs/embeddings.md)
+- [Documentation index](https://github.com/MahdiAlikhah/rishe/blob/main/docs/index.md)
 - [GitHub repository](https://github.com/MahdiAlikhah/rishe)
 
 ## License

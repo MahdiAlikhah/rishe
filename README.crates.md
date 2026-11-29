@@ -67,13 +67,11 @@ println!("{}", pipe.stem("کتاب‌ها"));
 println!("{}", pipe.spell_correct("سسلام بر ششما"));
 ```
 
-The `Pipeline` exposes the same utilities directly: `normalize_with`, `mask`,
-`tokenize` (surface tokens, configured by
-`word_tokenizer::WordTokenizerOptions`), `lemmatize_verb`,
-`stem`, `conjugate`, `comparative`, `superlative`, `plural`, `possessive`,
-`tokenize_spans`, `tokenize_char_spans`, `spell_suggest`, `spell_correct`,
-`split_token`, `rake`, `textrank`, `ngrams` and batch processing. Sentence
-splitting lives in `rishe::sbd::SentenceSplitter`.
+The `Pipeline` exposes the same utilities directly (`normalize_with`, `mask`,
+`tokenize`, `lemmatize_verb`, `stem`, `conjugate`, `spell_suggest`, `rake`,
+`textrank`, `ngrams` and `process_batch` among them); every signature is on
+[docs.rs](https://docs.rs/rishe). Sentence splitting lives in
+`rishe::sbd::SentenceSplitter`.
 
 The Rust binary also has `hub` and `serve` commands, mirroring the Python CLI:
 
@@ -105,21 +103,9 @@ let joined: Vec<String> = pipe.tokenize(
         ..Default::default()
     },
 );
-let (lemma, present) = pipe.lemmatize_verb("می‌روم"); // ("رفت", Some("رو"))
-let stem = pipe.stem("کتاب‌ها");
-let conjugation = pipe.conjugate("رفت");           // Option<Conjugation>
-let comparative = pipe.comparative("بزرگ");
-let superlative = pipe.superlative("بزرگ");
-let plural = pipe.plural("کتاب");
-let possessive = pipe.possessive("خانه", 0);      // Option<String>
 let byte_spans = pipe.tokenize_spans(text);       // (token, byte_start, byte_end)
 let char_spans = pipe.tokenize_char_spans(text);   // (token, char_start, char_end)
-let suggestions = pipe.spell_suggest("سسلام", 5);
-let corrected = pipe.spell_correct("سسلام بر ششما");
-let parts = pipe.split_token("بهش");
-let rake_keywords = pipe.rake(text, 5, 3);
-let textrank_keywords = pipe.textrank(text, 5, 3, 3);
-let ngrams = pipe.ngrams(text, 1, 2).unwrap();
+let conjugation = pipe.conjugate("رفت");           // Option<Conjugation>
 let docs = pipe.process_batch(&["یک متن".to_string(), "متن دیگر".to_string()]);
 let sentences = SentenceSplitter::split(text);
 ```
@@ -132,7 +118,8 @@ cargo add rishe --features models
 
 Download a pack from
 [MahdiAlikhah/rishe-models](https://huggingface.co/MahdiAlikhah/rishe-models),
-then load it into a `Pipeline`:
+then load it into a `Pipeline`; each pack gets a `pos`/`ner`/`ezafe`/`depparse`
+method and a `_batch` form:
 
 ```rust
 let mut pipe = rishe::Pipeline::create(true, true, true);
@@ -142,26 +129,15 @@ for token in pipe.pos("کتاب‌های خوب را به دوستانم می‌
     println!("{}\t{}\t{}..{}", token.text, token.tag, token.start, token.end);
 }
 
-pipe.load_pack("ner", "path/to/ner").expect("load ner");
-for entity in pipe.ner("سرلشگر فیروزآبادی به پادشاه عربستان گفت.").expect("ner") {
-    println!("{}\t{}\t{}..{}", entity.text, entity.label, entity.start, entity.end);
-}
-
-pipe.load_pack("depparse", "path/to/depparse").expect("load depparse");
-for item in pipe.depparse("کتاب‌های خوب را به دوستانم می‌دهم.").expect("depparse") {
-    println!("{}\t{:?}\t{}", item.text, item.head, item.relation);
-}
-
 let batch = pipe
     .pos_batch(&["کتاب‌های خوب".to_string(), "خوب است".to_string()])
     .expect("batch");
 ```
 
-`TaggedToken` exposes `text`, `tag`, `start` and `end`; `Entity` exposes
-`text`, `label`, `start` and `end`; `Dependency` exposes `text`, `head`,
-`relation`, `start` and `end`. Offsets are character offsets, and `head` is a
-zero-based word index or `None` for the root. The lower-level
-`rishe::models::ModelPack` is still available for one task.
+`TaggedToken` exposes `text`, `tag` and character `start`/`end`; `Entity`
+exposes `text`, `label` and `start`/`end`; `Dependency` replaces `tag`/`label`
+with `head` (a zero-based word index or `None` for the root) and `relation`. The
+lower-level `rishe::models::ModelPack` handles one task directly.
 
 The packs are ONNX files run through tract. No ONNX Runtime install is
 required. The default build uses tract's CPU runtime; optional GPU features
@@ -198,6 +174,8 @@ println!("{}", embeddings.sentence_similarity("این کتاب خوب است", "
 - [Exit codes](https://github.com/MahdiAlikhah/rishe/blob/main/docs/errors.md)
 - [Serve protocol](https://github.com/MahdiAlikhah/rishe/blob/main/docs/serve-schema.md)
 - [Stability](https://github.com/MahdiAlikhah/rishe/blob/main/docs/STABILITY.md)
+- [Embeddings](https://github.com/MahdiAlikhah/rishe/blob/main/docs/embeddings.md)
+- [Documentation index](https://github.com/MahdiAlikhah/rishe/blob/main/docs/index.md)
 - [GitHub repository](https://github.com/MahdiAlikhah/rishe)
 
 ## License

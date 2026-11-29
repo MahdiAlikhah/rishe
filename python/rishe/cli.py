@@ -48,7 +48,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     value, wrong argument count), and ``1`` for every failure after a valid
     command line (missing/corrupt input, out-of-vocabulary word, pack or model
     load failure, network/cache error, ``serve`` startup failure).
+
+    The flush and the broken-pipe guard live here rather than in the
+    ``__main__`` block: the installed console script and ``python -m rishe``
+    call this function directly, so a guard next to ``python -m rishe.cli``
+    covered the one entry point nobody uses and the other three exited 120 with
+    a shutdown traceback (`| head`). Windows reports a dead pipe as
+    OSError(22), not BrokenPipeError.
     """
+    try:
+        try:
+            code = _run(argv)
+        except SystemExit as exit_:  # argparse raises this for -h/--version
+            code = exit_.code if isinstance(exit_.code, int) else 0
+        # Flush here: the flush at interpreter shutdown is what exits 120.
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError):
+        _discard_stdout()
+        return 0
+    return code
+
+
+def _run(argv: Optional[List[str]] = None) -> int:
     _configure_stdio()
     parser = argparse.ArgumentParser(
         prog="rishe",
@@ -165,6 +186,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     hub_parser = subparsers.add_parser("hub", help="Download and cache models.")
     hub_commands = hub_parser.add_subparsers(dest="hub_command", required=True)
+    # `allow_abbrev` is per parser and is not inherited, so the loop below never
+    # reached the hub sub-parsers: `hub pull --forc x` matched `--force`, and
+    # `hub pull --sha <digest> <url>` matched `--sha256` and opened a connection
+    # where the Rust binary refuses the command line before any I/O.
+    hub_parser.allow_abbrev = False
     hub_pull = hub_commands.add_parser("pull", help="Download a model into the cache.")
     hub_pull.add_argument("name", help="model name or a URL with --sha256")
     hub_pull.add_argument("--sha256", default=None, help="required for custom URLs")
@@ -182,6 +208,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "unlock", help="Clear a download lock left by a killed pull."
     )
     hub_unlock.add_argument("name")
+    for hub_subparser in hub_commands.choices.values():
+        hub_subparser.allow_abbrev = False
 
     # The Rust binary parses every flag in one loop, so `normalize "…" --pack x`
     # exits 0 there and exited 2 here with "unrecognized arguments". docs/errors.md
@@ -218,6 +246,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    # Both flags are injected into every subcommand so that flag placement never
+    # changes the status, so both checks run once here instead of inside `mask`,
+    # `serve` and `similar`. Checking them in only three branches meant
+    # `normalize x --top -1` and `tokenize x --maskers ""` exited 0 and printed
+    # normal output while the Rust binary exited 2.
+    if getattr(args, "top", None) is not None and (
+        args.top < 1 or args.top > 2**64 - 1
+    ):
+        # Rust parses `--top` as a `usize`, so a value past `u64::MAX` is the same
+        # usage error there; here the int is unbounded.
+        print("--top must be a positive integer", file=sys.stderr)
+        return 2
+    maskers = _maskers(args)
+    if maskers is not None and not maskers:
+        # An empty value (`--maskers ""` or `","`) flattened to `[]`, which the
+        # engine reads as "mask nothing": the text came back with every link and
+        # e-mail in the clear and the command still exited 0.
+        print("--maskers needs a value", file=sys.stderr)
+        return 2
+
     if args.command == "hub":
         return _hub(args)
     if args.command == "date":
@@ -244,19 +293,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         except (OSError, ValueError, RuntimeError) as error:
             print(error, file=sys.stderr)
             return 1
-        # `--maskers` chooses the chain, so it replaces the defaults. An empty
-        # value (`--maskers ""` or `","`) flattened to `[]`, which the engine reads
-        # as "mask nothing": the text came back with every link and e-mail in the
-        # clear and the command still exited 0. The Rust binary already refuses it.
-        if args.maskers is None:
+        # `--maskers` chooses the chain, so it replaces the defaults.
+        if maskers is None:
             maskers = list(DEFAULT_MASKERS)
-        else:
-            maskers = [
-                masker for value in args.maskers for masker in value.split(",") if masker
-            ]
-            if not maskers:
-                print("--maskers needs a value", file=sys.stderr)
-                return 2
         return _serve(pipe, maskers, args.mask_token, embeddings)
 
     pipe = Pipeline()
@@ -270,15 +309,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.command == "lemmatize":
             result = pipe(text).lemmas
         elif args.command == "mask":
-            if args.maskers is None:
+            if maskers is None:
                 maskers = list(DEFAULT_MASKERS)
-            else:
-                maskers = [
-                    masker for value in args.maskers for masker in value.split(",") if masker
-                ]
-                if not maskers:
-                    print("--maskers needs a value", file=sys.stderr)
-                    return 2
             result = pipe.mask(text, maskers, args.mask_token)
         else:
             # Unreachable: the required subparser rejects unknown commands with
@@ -478,12 +510,14 @@ def _hub(args) -> int:
                 status = "missing"
             elif entry.get("partial"):
                 status = "partial"
-            elif hub.verify(name):
-                status = "cached"
+            elif entry.get("bytes") == model.size:
+                # The size is enough to spot a foreign or truncated file, but it
+                # never proves the digest, so the word says which check ran.
+                status = "cached (unverified)"
             else:
-                # `cached` is a claim about the file, so it is checked against the
-                # pinned digest. The Rust binary already did this; reporting
-                # `cached` here for a corrupt file made the two disagree.
+                # The size is enough to call a foreign or truncated file
+                # `corrupt`, and it costs one `stat` instead of reading 2.2 GiB.
+                # `hub verify` is still the command that checks the digest.
                 status = "corrupt"
             print(f"{name}\t{status}\t{model.filename}")
         # Both pack tables, and `cached` rather than `verify`: the Rust binary lists
@@ -524,17 +558,19 @@ def _load_embeddings(name: Optional[str]) -> Embeddings:
     return Embeddings(cached)
 
 
-def _embedding(args) -> int:
-    if args.command == "similar":
-        # Rust parses `--top` as a machine `usize`, so a value past `u64::MAX` is
-        # the same usage error there; here the int is unbounded, and handing it to
-        # Rust raised OverflowError with a traceback instead of exit 2.
-        # Checked before the model load: a bad option is a usage error whether or
-        # not the model happens to be cached.
-        if args.top < 1 or args.top > 2**64 - 1:
-            print("--top must be a positive integer", file=sys.stderr)
-            return 2
+def _maskers(args) -> Optional[List[str]]:
+    """The `--maskers` chain the command line asked for, or ``None`` for defaults.
 
+    ``--maskers ""`` and ``--maskers ,`` both flatten to an empty list, which the
+    engine reads as "mask nothing"; the caller turns that into a usage error.
+    """
+    chosen = getattr(args, "maskers", None)
+    if chosen is None:
+        return None
+    return [masker for value in chosen for masker in value.split(",") if masker]
+
+
+def _embedding(args) -> int:
     try:
         vectors = _load_embeddings(args.model)
     except (OSError, ValueError) as error:
@@ -768,13 +804,4 @@ def _read_text(source: Optional[Union[str, List[str]]]) -> str:
 
 
 if __name__ == "__main__":
-    try:
-        _code = main()
-        # Flush here, inside the guard: the flush at interpreter shutdown is what
-        # exits 120 when the reader closed the pipe early (`| head`). Windows
-        # reports a dead pipe as OSError(22), not BrokenPipeError.
-        sys.stdout.flush()
-    except (BrokenPipeError, OSError):
-        _discard_stdout()
-        _code = 0
-    raise SystemExit(_code)
+    raise SystemExit(main())

@@ -125,19 +125,21 @@ impl MaskOp {
 /// The stand-in has to survive every masker, and no masker may be able to create
 /// one. A Persian letter that appears in neither the text nor the mask does both:
 /// `non_persian` keeps Persian letters, so it survives, and since the character is
-/// in no input, no deletion can join two of them and no inserted mask can contain
-/// one.
+/// in no input, no deletion can join two of them.
+///
+/// "In no input" is not enough on its own: `html` decodes `&#1587;` into `س` and
+/// `diacritics` composes `ا` + maddah into `آ`, so a masker can *write* a character
+/// the text never held, and the swap-back then turned that letter into a `<URL>`
+/// the input never had. The characters an op can produce are excluded too.
 ///
 /// Each stand-in is **one** character, never a run. A run is not safe even when
 /// its character is absent: a masker deletes characters, and deleting what sits
-/// between two runs glues them into a wider run. That is how a ZWNJ fallback kept
-/// turning real text into a `<URL>` the input never had, across two separate
-/// release fixes. A single character cannot be built by deletion, so the class of
-/// bug is gone rather than patched again.
+/// between two runs glues them into a wider run. A single character cannot be
+/// built by deletion, so the class of bug is gone rather than patched again.
 ///
 /// Fewer than `count` free characters means the text holds every Persian letter;
 /// `apply_chain` then masks the segments between placeholders instead of shielding.
-fn build_shields(text: &str, mask: &str, count: usize) -> Vec<String> {
+fn build_shields(text: &str, mask: &str, count: usize, ops: &[MaskOp]) -> Vec<String> {
     // Persian letters, most to least common in running text. All of
     // `PERSIAN_LETTERS` plus the four Arabic-coded letters `non_persian` keeps.
     const CANDIDATES: &[char] = &[
@@ -145,13 +147,36 @@ fn build_shields(text: &str, mask: &str, count: usize) -> Vec<String> {
         'ق', 'خ', 'ج', 'پ', 'چ', 'ح', 'ط', 'ص', 'ض', 'غ', 'ظ', 'ذ', 'ث', 'ژ', 'آ', 'ء', 'ؤ', 'أ',
         'ئ', 'ۀ', 'ي', 'ك', 'ى', 'ة',
     ];
+    let written = characters_an_op_can_write(text, ops);
     CANDIDATES
         .iter()
         .copied()
-        .filter(|ch| !text.contains(*ch) && !mask.contains(*ch))
+        .filter(|ch| !text.contains(*ch) && !mask.contains(*ch) && !written.contains(*ch))
         .take(count)
         .map(|ch| ch.to_string())
         .collect()
+}
+
+/// The text as the character-writing ops would rewrite it, so a stand-in is not
+/// taken from the letters one of them can introduce.
+fn characters_an_op_can_write(text: &str, ops: &[MaskOp]) -> String {
+    let mut written = String::new();
+    for op in ops {
+        match op {
+            // `html_unescape` itself has no early return, but `mask_html` skips
+            // text with neither `<` nor `&` before calling it, so without this
+            // guard the check cost a second pass and an allocation on every
+            // ordinary text that `html` could not have changed anyway.
+            MaskOp::Html if text.contains(['<', '&']) => written.push_str(&html_unescape(text)),
+            MaskOp::Diacritics => {
+                if let Some(composed) = crate::normalizer::compose_decomposed(text) {
+                    written.push_str(&composed);
+                }
+            }
+            _ => {}
+        }
+    }
+    written
 }
 
 /// Mask `text` when no shield character is free: split at the placeholders so no
@@ -223,7 +248,7 @@ pub(crate) fn apply_chain(text: &str, ops: &[MaskOp], mask: Option<&str>) -> Str
         }
     }
 
-    let shields = build_shields(text, mask.unwrap_or(""), protected.len());
+    let shields = build_shields(text, mask.unwrap_or(""), protected.len(), ops);
     if shields.len() < protected.len() {
         return apply_chain_in_segments(text, ops, mask, &protected);
     }
@@ -376,25 +401,32 @@ pub fn mask_sigil(text: &str, sigil: char, mask: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
+        // `&#1587;` is an HTML character reference, not a hashtag: claiming it here
+        // made the output depend on whether `hashtag` ran before `html`, so the
+        // documented default order deleted the escaped letter instead of decoding
+        // it. `html` owns the `&` sequence; a sigil after `&` is not a mention.
+        let after_ampersand = i > 0 && chars[i - 1] == '&';
         // A mask differs from the tokenizer on one point: a sigil after `.` or `_`
         // still starts a mention here, because masking should not leave it behind.
-        if let Some(end) = crate::word_tokenizer::sigil_end(
-            &chars,
-            i,
-            sigil,
-            |prev| !prev.is_alphanumeric(),
-            |ch| !ch.is_whitespace(),
-        ) {
-            // Stop before the punctuation that ended the sentence, the way the
-            // `url` masker already does: `@user!` used to come back as `""`, losing
-            // the `!`, while `https://a.b!` kept it.
-            let mut end = end;
-            while end > i + 1 && crate::word_tokenizer::URL_TRAILING.contains(&chars[end - 1]) {
-                end -= 1;
+        if !after_ampersand {
+            if let Some(end) = crate::word_tokenizer::sigil_end(
+                &chars,
+                i,
+                sigil,
+                |prev| !prev.is_alphanumeric(),
+                |ch| !ch.is_whitespace(),
+            ) {
+                // Stop before the punctuation that ended the sentence, the way the
+                // `url` masker already does: `@user!` used to come back as `""`, losing
+                // the `!`, while `https://a.b!` kept it.
+                let mut end = end;
+                while end > i + 1 && crate::word_tokenizer::URL_TRAILING.contains(&chars[end - 1]) {
+                    end -= 1;
+                }
+                out.push_str(mask);
+                i = end;
+                continue;
             }
-            out.push_str(mask);
-            i = end;
-            continue;
         }
         out.push(chars[i]);
         i += 1;
@@ -1232,6 +1264,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_chain_never_turns_an_html_entity_into_a_placeholder() {
+        // `html` decodes `&#1587;` into `س`, so a masker could *write* a character
+        // the text never held. When that letter was the shield for `<URL>` or
+        // `<EMAIL>`, the swap-back invented a placeholder out of an escaped word.
+        let ops = [MaskOp::Html];
+        for (entity, letter) in [("&#1575;", "ا"), ("&#1585;", "ر")] {
+            let out = apply_chain(entity, &ops, None);
+            for placeholder in ["<URL>", "<EMAIL>"] {
+                assert!(
+                    !out.contains(placeholder),
+                    "{placeholder} was fabricated from {entity:?} ({letter}): {out:?}"
+                );
+            }
+        }
+        // A whole escaped word must survive as the word, not gain a placeholder.
+        for word in ["سلام", "کتاب", "ایران", "روزنامه", "مردم"] {
+            let escaped: String = word.chars().map(|ch| format!("&#{};", ch as u32)).collect();
+            let out = apply_chain(&escaped, &ops, None);
+            assert_eq!(out, word, "{word:?} was corrupted: {out:?}");
+        }
+    }
+
+    #[test]
+    fn masking_order_does_not_change_an_html_entity() {
+        // `&#1587;` is both "a hashtag at `#`" and "an HTML reference", and whichever
+        // masker ran first won, so the two documented orders disagreed. `html` owns
+        // the `&` sequence now, so the escaped letter decodes either way.
+        for escaped in ["&#1587;", "&#1587;&#1604;&#1575;&#1605;"] {
+            let forward = apply_chain(escaped, &[MaskOp::Hashtag, MaskOp::Html], None);
+            let reverse = apply_chain(escaped, &[MaskOp::Html, MaskOp::Hashtag], None);
+            assert_eq!(
+                forward, reverse,
+                "masker order changed {escaped:?}: {forward:?} vs {reverse:?}"
+            );
+        }
+        // A real hashtag still masks, so the guard is not "`#` never matches".
+        assert_eq!(mask_sigil("#tag", '#', ""), "");
+        assert_eq!(mask_sigil("&#1587;", '#', ""), "&#1587;");
+    }
+
+    #[test]
+    fn only_the_letters_an_op_can_write_are_excluded_from_the_stand_ins() {
+        // The exclusion has to actually name the letters `html` and `diacritics`
+        // can produce, or finding 1 comes back.
+        assert_eq!(characters_an_op_can_write("&#1575;", &[MaskOp::Html]), "ا");
+        assert_eq!(characters_an_op_can_write("&#1585;", &[MaskOp::Html]), "ر");
+        assert_eq!(
+            characters_an_op_can_write("ا\u{0653}", &[MaskOp::Diacritics]),
+            "آ"
+        );
+        // ...but it must stay cheap on text those ops cannot touch at all.
+        assert!(characters_an_op_can_write("متن ساده", &[MaskOp::Html]).is_empty());
+        assert!(characters_an_op_can_write("متن ساده", &[MaskOp::Punctuation]).is_empty());
+    }
+
+    #[test]
+    fn excluding_written_letters_does_not_starve_the_stand_in_pool() {
+        // The fix narrows the pool by the letters an entity can spell. A text
+        // holding 37 of the 42 candidates still leaves 2 free, which is exactly
+        // what `<URL>` and `<EMAIL>` need, so the shield path still runs.
+        const CANDIDATES: &str = "ارندهمتبسوکشزفگلعقخجپچحطصضغظذثژآءؤأئۀيكىة";
+        let crowded: String = CANDIDATES
+            .chars()
+            .filter(|ch| !"ار".contains(*ch))
+            .collect();
+        let text = format!("{crowded} &#1575; &#1585;");
+        let out = apply_chain(&text, &[MaskOp::Html], None);
+        assert!(
+            !out.contains("<URL>") && !out.contains("<EMAIL>"),
+            "the wider exclusion fabricated a placeholder: {out:?}"
+        );
+        assert_eq!(out, format!("{crowded} ا ر"));
     }
 
     #[test]

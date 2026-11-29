@@ -66,9 +66,10 @@ class CliTest(unittest.TestCase):
 
     def test_mask_rejects_the_removed_stages_flag(self):
         # `--stages` was the deprecated spelling; 1.0.0 removed it.
-        with self.assertRaises(SystemExit) as caught:
-            main(["mask", "x", "--stages", "url"])
-        self.assertEqual(caught.exception.code, 2)
+        # `main` returns the status now instead of letting argparse's SystemExit
+        # escape: the installed console script calls it directly, so an escaping
+        # SystemExit skipped the broken-pipe guard and exited 120 on `| head`.
+        self.assertEqual(main(["mask", "x", "--stages", "url"]), 2)
 
     def test_maskers_flag_replaces_the_defaults_and_repeats_append(self):
         """`--maskers` chooses the chain; it used to append to the defaults.
@@ -122,9 +123,7 @@ class CliTest(unittest.TestCase):
         # `nargs=2` raised TypeError instead of exiting 2 on Python 3.9-3.11,
         # because argparse there joins required-action names with `', '.join`.
         for texts in (["only-one"], ["a", "b", "c"]):
-            with self.assertRaises(SystemExit) as caught:
-                self.run_cli(["score"] + texts)
-            self.assertEqual(caught.exception.code, 2, texts)
+            self.assertEqual(main(["score"] + texts), 2, texts)
 
     def test_a_byte_order_mark_on_stdin_is_ignored(self):
         """`utf-8` keeps the BOM as part of the first word, so `rishe date` failed."""
@@ -357,11 +356,41 @@ class ExitCodeContractTest(unittest.TestCase):
         """The check ran after the model load, so its exit code depended on the cache.
 
         `--top 0` and `--top -1` exited 1 here (no model cached) and 2 in the Rust
-        binary; only `9 * 25` happened to agree.
+        binary; only `9 * 25` happened to agree. The check also lived inside the
+        `similar` branch, so every other subcommand accepted a bad value and exited 0.
         """
         missing = str(Path(tempfile.gettempdir()) / "rishe-no-such-model.vec")
         for top in ("0", "-1", "9" * 25):
             self.assert_exit(2, "similar", "کتاب", "--top", top, "--model", missing)
+        for command in ("normalize", "tokenize", "lemmatize", "date", "mask"):
+            with self.subTest(command=command):
+                result = self.assert_exit(2, command, "x", "--top", "-1")
+                self.assertEqual(result.stdout, b"")
+
+    def test_an_empty_maskers_value_is_a_usage_error_everywhere(self):
+        """The check lived in `mask`/`serve`, so `normalize --maskers ""` exited 0.
+
+        An empty chain means "mask nothing": the text came back with every link and
+        e-mail in the clear and the command still reported success.
+        """
+        for command in ("normalize", "tokenize", "lemmatize", "mask"):
+            for value in ("", ","):
+                with self.subTest(command=command, value=value):
+                    self.assert_exit(2, command, "x", "--maskers", value)
+
+    def test_an_abbreviated_hub_option_is_a_usage_error(self):
+        """`allow_abbrev` is per parser, so the hub sub-parsers kept prefix matching.
+
+        `hub pull --sha <digest> <url>` matched `--sha256` and opened a connection
+        where the Rust binary refuses the command line before any I/O.
+        """
+        for args in (
+            ("hub", "pull", "--forc", "not-a-model"),
+            ("hub", "pull", "--sha", "0" * 64, "http://127.0.0.1:9/x.bin"),
+            ("hub", "list", "--jsn"),
+        ):
+            with self.subTest(args=args[1:]):
+                self.assert_exit(2, *args)
 
     def test_unparseable_date_exits_1(self):
         self.assert_exit(1, "date", "این یک تاریخ نیست")
@@ -390,17 +419,26 @@ class ExitCodeContractTest(unittest.TestCase):
         """A reader that closed the pipe made the shutdown flush exit 120.
 
         `docs/errors.md` documents only 0, 1 and 2, and `_end_serve` already fixed
-        this for `serve`; the plain-text path kept the bad code.
+        this for `serve`; the plain-text path kept the bad code. The guard used to
+        sit in `if __name__ == "__main__"`, so it only covered `-m rishe.cli` and
+        the three real entry points (`-m rishe`, the console script, and `-h`,
+        which raises SystemExit from argparse) still exited 120.
         """
-        for command in (["normalize", "سلام"], ["tokenize", "سلام"]):
-            with self.subTest(command=command[0]):
-                process = subprocess.Popen(
-                    [sys.executable, "-m", "rishe.cli", *command],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                )
-                process.stdout.close()
-                self.assertEqual(process.wait(), 0)
+        entry_points = (
+            [sys.executable, "-m", "rishe"],
+            [sys.executable, "-m", "rishe.cli"],
+            [sys.executable, "-c", "from rishe.cli import main; raise SystemExit(main())"],
+        )
+        for entry in entry_points:
+            for command in (["normalize", "سلام"], ["--version"], ["-h"]):
+                with self.subTest(entry=entry[-1], command=command):
+                    process = subprocess.Popen(
+                        [*entry, *command],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    process.stdout.close()
+                    self.assertEqual(process.wait(), 0)
 
     def test_missing_pack_exits_1(self):
         with tempfile.TemporaryDirectory() as root:

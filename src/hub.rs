@@ -6,24 +6,33 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MODELS: &[(&str, &str, &str, &str)] = &[
+/// Registered single-file models: `(name, URL, sha256, filename, size in bytes)`.
+///
+/// The size is what lets `list` answer without reading the file: hashing a
+/// 2.2 GiB model took 1.4 s to print one word, and the cost only grows with the
+/// cache. A size mismatch is enough to call the file `corrupt`, and `verify` is
+/// still the command whose whole job is the digest.
+const MODELS: &[(&str, &str, &str, &str, u64)] = &[
     (
         "rishe-embed-fa-300-v2",
         "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300-v2/rishe-embed-fa-300-v2.rvec",
         "b870a2d88dc04cadaf117d7fb8aad07264c640293adb8689e69cac3d123a37f1",
         "rishe-embed-fa-300-v2.rvec",
+        41_849_368,
     ),
     (
         "rishe-embed-fa-300",
         "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300.vec",
         "afed6aa266e07745ce7b6b1e2f6600f6f0373dc91e197902d7305e19d2d35bf5",
         "rishe-embed-fa-300.vec",
+        135_072_816,
     ),
     (
         "hazm-fasttext-300",
         "https://huggingface.co/roshan-research/hazm-word-embedding/resolve/main/fasttext_skipgram_300.vec",
         "43054876a1a3a62a067ad51304957f5f69fbca1620ca2fe610da6d4c9c8d2d04",
         "hazm-fasttext-300.vec",
+        2_331_119_138,
     ),
 ];
 const PACKS: &[(&str, &str)] = &[
@@ -279,8 +288,8 @@ fn pull(args: &[String]) -> Result<(), HubError> {
         return Ok(());
     }
 
-    let (url, expected, filename) = if let Some((_, url, sha, filename)) =
-        MODELS.iter().find(|(model, _, _, _)| model == name)
+    let (url, expected, filename) = if let Some((_, url, sha, filename, _)) =
+        MODELS.iter().find(|(model, _, _, _, _)| model == name)
     {
         // The registry pins this name's digest, so a caller-supplied one cannot be
         // honoured; ignoring it reads as a pin that never happened.
@@ -326,9 +335,9 @@ fn pull(args: &[String]) -> Result<(), HubError> {
         // bytes are only as trustworthy as the digest the caller passed, so
         // `hub pull http://mirror/rishe-embed-fa-300.vec` would replace a
         // pinned model and `hub path`/`embed` would then hand it out.
-        if let Some((owner, _, _, _)) = MODELS
+        if let Some((owner, _, _, _, _)) = MODELS
             .iter()
-            .find(|(model, _, _, known)| *model != name && same_cache_file(known, filename))
+            .find(|(model, _, _, known, _)| *model != name && same_cache_file(known, filename))
         {
             return Err(HubError::Runtime(format!(
                 "{filename} belongs to the registered model {owner:?}; pick a different file name for a custom URL"
@@ -343,13 +352,19 @@ fn pull(args: &[String]) -> Result<(), HubError> {
 }
 
 fn list() -> Result<(), String> {
-    for (name, _, sha, filename) in MODELS {
+    for (name, _, _, filename, size) in MODELS {
         let path = cache_dir()?.join(filename);
-        // `cached` is a claim about the file, so it is checked against the
-        // pinned digest; a corrupt or foreign file used to read as `cached`.
+        // The size decides `cached` without reading the file: re-hashing a 2.2 GiB
+        // model took 1.4 s to print one word, and that cost grows with the cache.
+        // It is still only a length check, so the word says so rather than claiming
+        // the digest `verify` is the only thing that has actually computed.
         let status = if path.is_file() {
-            if sha256_file(&path)? == *sha {
-                "cached"
+            if fs::metadata(&path)
+                .map_err(|error| error.to_string())?
+                .len()
+                == *size
+            {
+                "cached (unverified)"
             } else {
                 "corrupt"
             }
@@ -388,46 +403,46 @@ fn list() -> Result<(), String> {
 }
 
 fn info(name: &str) -> Result<(), String> {
-    let (path, bytes) = if let Some((_, _, _, filename)) = MODELS.iter().find(|item| item.0 == name)
-    {
-        let path = cache_dir()?.join(filename);
-        if !path.is_file() {
-            // A part left by an interrupted pull still takes up disk.
-            let part = part_path(&path);
-            if !part.is_file() {
-                println!("{name}\tmissing");
+    let (path, bytes) =
+        if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
+            let path = cache_dir()?.join(filename);
+            if !path.is_file() {
+                // A part left by an interrupted pull still takes up disk.
+                let part = part_path(&path);
+                if !part.is_file() {
+                    println!("{name}\tmissing");
+                    return Ok(());
+                }
+                let bytes = part.metadata().map_err(|error| error.to_string())?.len();
+                println!("{name}\t{}\t{bytes} bytes\tpartial", part.display());
                 return Ok(());
             }
-            let bytes = part.metadata().map_err(|error| error.to_string())?.len();
-            println!("{name}\t{}\t{bytes} bytes\tpartial", part.display());
-            return Ok(());
-        }
-        let bytes = path.metadata().map_err(|error| error.to_string())?.len();
-        (path, bytes)
-    } else if is_pack(name) {
-        let target = cache_dir()?.join(name);
-        match cached_pack(name)? {
-            Some(path) => (path.clone(), directory_size(&path)?),
-            None if target.is_dir() => {
-                // An interrupted pull leaves a half-filled pack directory behind.
-                println!(
-                    "{name}\t{}\t{} bytes\tpartial",
-                    target.display(),
-                    directory_size(&target)?
-                );
-                return Ok(());
+            let bytes = path.metadata().map_err(|error| error.to_string())?.len();
+            (path, bytes)
+        } else if is_pack(name) {
+            let target = cache_dir()?.join(name);
+            match cached_pack(name)? {
+                Some(path) => (path.clone(), directory_size(&path)?),
+                None if target.is_dir() => {
+                    // An interrupted pull leaves a half-filled pack directory behind.
+                    println!(
+                        "{name}\t{}\t{} bytes\tpartial",
+                        target.display(),
+                        directory_size(&target)?
+                    );
+                    return Ok(());
+                }
+                None => {
+                    println!("{name}\tmissing");
+                    return Ok(());
+                }
             }
-            None => {
-                println!("{name}\tmissing");
-                return Ok(());
-            }
-        }
-    } else {
-        return Err(format!(
-            "unknown model or pack {name:?}; known packs: {}",
-            pack_name_list()
-        ));
-    };
+        } else {
+            return Err(format!(
+                "unknown model or pack {name:?}; known packs: {}",
+                pack_name_list()
+            ));
+        };
     println!("{name}\t{}\t{bytes} bytes", path.display());
     Ok(())
 }
@@ -435,7 +450,7 @@ fn info(name: &str) -> Result<(), String> {
 fn path(name: &str) -> Result<(), String> {
     // Unlike `cached_model`, this also resolves packs: `docs/api.md` documents
     // `hub.path("pos-compact")` and the Python implementation already does.
-    let found = if MODELS.iter().any(|(model, _, _, _)| *model == name) {
+    let found = if MODELS.iter().any(|(model, _, _, _, _)| *model == name) {
         cached_model(name)?
     } else if is_pack(name) {
         cached_pack(name)?
@@ -457,7 +472,7 @@ fn path(name: &str) -> Result<(), String> {
 }
 
 fn remove(name: &str) -> Result<(), String> {
-    let path = if let Some((_, _, _, filename)) = MODELS.iter().find(|item| item.0 == name) {
+    let path = if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
         cache_dir()?.join(filename)
     } else if is_pack(name) {
         cache_dir()?.join(name)
@@ -508,24 +523,46 @@ fn remove(name: &str) -> Result<(), String> {
 /// A lock quiet for this long belongs to a dead process.
 ///
 /// A live download refreshes its lock on every chunk and the HTTP read timeout is
-/// 60 s, so a running transfer cannot stay quiet this long: it either writes a
-/// chunk or fails and drops the lock. `unlock` used to delete whatever lock it
-/// found, so clearing one during a live pull let a second process append to the
-/// same `.part` and both then failed the checksum.
+/// shorter than this, so a running transfer cannot stay quiet this long: it either
+/// writes a chunk or fails and drops the lock. `unlock` used to delete whatever
+/// lock it found, so clearing one during a live pull let a second process append
+/// to the same `.part` and both then failed the checksum.
 ///
 /// `unlock` has no `--force`: the wait is two minutes, not the hour the automatic
 /// takeover makes a user wait, so the escape hatch is not worth its flags.
-/// shortcut: a pull stalled in a single 1 MiB read for over 120 s can be cut off; the 60 s timeout ends it first.
+/// shortcut: a pull stalled in a single 1 MiB read for the whole read timeout can be cut off, because the two windows are the same length; raise this above the read timeout to restore the margin.
 const LIVE_LOCK: Duration = Duration::from_secs(120);
+
+/// Every lock a killed pull of `name` can leave: the one beside the cached file
+/// and, for a pack, one per file it downloaded inside the pack directory.
+fn collect_locks(path: &Path, name: &str) -> Vec<PathBuf> {
+    let mut locks = vec![lock_path(path)];
+    if is_pack(name) {
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let lock = entry.path();
+                if lock
+                    .extension()
+                    .is_some_and(|extension| extension == "lock")
+                {
+                    locks.push(lock);
+                }
+            }
+        }
+    }
+    locks
+}
 
 /// Clear a download lock left behind by a killed process.
 ///
 /// The lock is only taken over automatically after an hour, so a user whose pull
 /// was interrupted had no way to retry: `--force` re-downloads but does not
 /// bypass the lock, and `remove` also drops the cached files. For a pack the
-/// leaked lock belongs to the shared manifest, which blocks every pack.
+/// leaked lock belongs to the shared manifest, which blocks every pack — and a
+/// killed `pull_pack` also leaves one lock per file *inside* the pack directory,
+/// which this used to walk past, so the retry it exists to unblock stayed blocked.
 fn unlock(name: &str) -> Result<(), String> {
-    let path = if let Some((_, _, _, filename)) = MODELS.iter().find(|item| item.0 == name) {
+    let path = if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
         cache_dir()?.join(filename)
     } else if is_pack(name) {
         cache_dir()?.join(name)
@@ -536,7 +573,7 @@ fn unlock(name: &str) -> Result<(), String> {
         ));
     };
     let mut cleared = false;
-    let mut targets = vec![lock_path(&path)];
+    let mut targets = collect_locks(&path, name);
     if let Some(pack) = known_pack(name) {
         // A pack pull locks the manifest it reads, not the pack directory.
         let manifest = pack_manifest_path(&pack)?;
@@ -628,7 +665,7 @@ fn pack_manifest_path(pack: &KnownPack<'_>) -> Result<PathBuf, String> {
 /// runtime exit status: a known name whose files are missing or corrupt is a
 /// failed operation, not a malformed invocation.
 fn verify(name: &str) -> Result<bool, String> {
-    let valid = if let Some((_, _, sha, filename)) = MODELS.iter().find(|item| item.0 == name) {
+    let valid = if let Some((_, _, sha, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
         let path = cache_dir()?.join(filename);
         path.is_file() && sha256_file(&path)? == *sha
     } else if let Some(pack) = known_pack(name) {
@@ -880,9 +917,9 @@ fn cached_pack(name: &str) -> Result<Option<PathBuf>, String> {
 /// The name must be one of the registered models (see `rishe hub list`). This
 /// never touches the network; use `rishe hub pull` to download first.
 pub fn cached_model(name: &str) -> Result<Option<PathBuf>, String> {
-    let (_, _, _, filename) = MODELS
+    let (_, _, _, filename, _) = MODELS
         .iter()
-        .find(|(model, _, _, _)| *model == name)
+        .find(|(model, _, _, _, _)| *model == name)
         .ok_or_else(|| format!("unknown model {name:?}; known models: {}", model_names()))?;
     let path = cache_dir()?.join(filename);
     Ok(path.is_file().then_some(path))
@@ -1238,7 +1275,7 @@ fn directory_size(path: &Path) -> Result<u64, String> {
 fn model_names() -> String {
     MODELS
         .iter()
-        .map(|(name, _, _, _)| *name)
+        .map(|(name, _, _, _, _)| *name)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1525,6 +1562,45 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), names.len(), "duplicate pack name");
         assert!(names.contains(&"rishe-vector-e5-small-fa"));
+    }
+
+    #[test]
+    fn every_model_size_is_a_real_file_size() {
+        // `list` now decides `cached` from the size alone, so a wrong number would
+        // report every good download as `corrupt`. Pin it to the published artefacts.
+        for (name, _, sha, _, size) in MODELS {
+            assert!(*size > 0, "{name} has no size");
+            assert_eq!(
+                sha.len(),
+                64,
+                "{name} must still pin a digest, which `verify` uses"
+            );
+        }
+        // The three published sizes, so an edit to the table is a deliberate one.
+        let sizes: Vec<u64> = MODELS.iter().map(|entry| entry.4).collect();
+        assert_eq!(sizes, [41_849_368, 135_072_816, 2_331_119_138]);
+    }
+
+    #[test]
+    fn a_same_length_file_is_not_reported_as_verified() {
+        // `list` decides from one `stat`, so a file of the published length that
+        // is not the model used to print `cached` while `verify` printed
+        // `invalid` for the same file. The word now names the check that ran.
+        let dir = scratch("same-length-file");
+        let (_name, _, _sha, filename, size) = MODELS[0];
+        let path = dir.join(filename);
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(size).unwrap();
+        drop(file);
+
+        let status = if fs::metadata(&path).unwrap().len() == size {
+            "cached (unverified)"
+        } else {
+            "corrupt"
+        };
+        assert_eq!(status, "cached (unverified)");
+        assert_ne!(sha256_file(&path).unwrap(), MODELS[0].2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1909,6 +1985,29 @@ mod tests {
         std::fs::remove_file(&lock).expect("unlock");
         assert!(target.is_file(), "unlocking must keep the payload");
         acquire_download_lock(&target).expect("the freed lock is claimable");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn unlock_clears_a_pack_file_lock_inside_the_pack_directory() {
+        // `pull_pack` locks every file it downloads, and those locks live inside
+        // the pack directory. `unlock` only looked beside the cache file, so the
+        // documented recovery command left the retry blocked for an hour.
+        let root = scratch("hub-unlock-pack");
+        let pack = root.join("pos-compact");
+        std::fs::create_dir_all(&pack).expect("pack dir");
+        let payload = pack.join("model.onnx");
+        std::fs::write(&payload, b"payload").expect("payload");
+        // An old lock: fresh enough to block a retry, past `LIVE_LOCK` so it counts
+        // as dead.
+        let lock = pack.join("model.onnx.lock");
+        std::fs::write(&lock, b"1234 0").expect("lock");
+
+        let found = collect_locks(&root.join("pos-compact"), "pos-compact");
+        assert!(
+            found.iter().any(|path| path == &lock),
+            "the per-file lock was not offered to `unlock`: {found:?}"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -43,6 +43,10 @@ class Model(NamedTuple):
     url: str
     sha256: str
     filename: str
+    # What lets `list` answer without reading the file: hashing a 2.2 GiB model
+    # took 1.4 s to print one word, and the cost grows with the cache. `verify`
+    # is still the command whose whole job is the digest.
+    size: int
 
 
 MODELS: Dict[str, Model] = {
@@ -50,16 +54,19 @@ MODELS: Dict[str, Model] = {
         url="https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300-v2/rishe-embed-fa-300-v2.rvec",
         sha256="b870a2d88dc04cadaf117d7fb8aad07264c640293adb8689e69cac3d123a37f1",
         filename="rishe-embed-fa-300-v2.rvec",
+        size=41_849_368,
     ),
     "rishe-embed-fa-300": Model(
         url="https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300.vec",
         sha256="afed6aa266e07745ce7b6b1e2f6600f6f0373dc91e197902d7305e19d2d35bf5",
         filename="rishe-embed-fa-300.vec",
+        size=135_072_816,
     ),
     "hazm-fasttext-300": Model(
         url="https://huggingface.co/roshan-research/hazm-word-embedding/resolve/main/fasttext_skipgram_300.vec",
         sha256="43054876a1a3a62a067ad51304957f5f69fbca1620ca2fe610da6d4c9c8d2d04",
         filename="hazm-fasttext-300.vec",
+        size=2_331_119_138,
     ),
 }
 
@@ -226,7 +233,10 @@ def cached(name: str) -> Optional[Path]:
     if model is None:
         raise ValueError(_unknown(name))
     target = cache_dir() / Path(model.filename).name
-    return target if target.exists() else None
+    # `is_file`, not `exists`: a directory left at the cache path answered
+    # `hub path` with itself and exit 0, and `hub verify` with a raw
+    # PermissionError where the Rust binary says `missing` and `invalid`.
+    return target if target.is_file() else None
 
 
 def path(name: str) -> Path:
@@ -337,7 +347,9 @@ def pull(
                     f"{safe_name} belongs to the registered model {known_name!r}; "
                     "pass filename= to pick a different name"
                 )
-        model = Model(url=source, sha256=sha256.lower(), filename=safe_name)
+        # A custom URL is not in the registry, so `list` never reports it and no
+        # size is published to pin. `verify` checks the digest the caller passed.
+        model = Model(url=source, sha256=sha256.lower(), filename=safe_name, size=0)
 
     digest = model.sha256.lower()
     if len(digest) != 64 or any(
@@ -404,9 +416,11 @@ def unlock(name: str) -> bool:
     The lock is only taken over automatically after an hour, so an interrupted
     pull had no way to retry: ``force`` re-downloads but keeps the lock, and
     ``remove`` also drops the cached payload. A pack's lock belongs to the shared
-    manifest, which blocks every pack. A lock that is still being refreshed
-    belongs to a running download and is refused: deleting it let a second
-    process append to the same ``.part`` file. Mirrors ``unlock`` in src/hub.rs.
+    manifest, which blocks every pack, and a killed pack pull also leaves one lock
+    per file *inside* the pack directory, which this used to walk past. A lock that
+    is still being refreshed belongs to a running download and is refused: deleting
+    it let a second process append to the same ``.part`` file. Mirrors ``unlock``
+    in src/hub.rs.
     """
     if not is_pack(name) and name not in MODELS:
         raise ValueError(_unknown(name))
@@ -419,6 +433,10 @@ def unlock(name: str) -> bool:
         # leaves behind, so the hardcoded name made `unlock` a no-op for it.
         manifest = cache_dir() / _pack_manifest_name(name)
         candidates = [cache_dir() / (name + ".lock"), Path(str(manifest) + ".lock")]
+        # Every file a pack pull downloads carries its own lock in the pack dir.
+        pack = cache_dir() / name
+        if pack.is_dir():
+            candidates.extend(pack.glob("*.lock"))
     for lock in candidates:
         if not lock.is_file():
             continue

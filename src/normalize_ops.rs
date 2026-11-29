@@ -384,7 +384,16 @@ pub fn orthographic_spacing(input: &str) -> Cow<'_, str> {
         // its break and CRLF files looked like one long line.
         if ch == '\r' {
             if chars.peek() != Some(&'\n') {
-                laid_out.push('\n');
+                // Strip the space the run before it emitted, exactly like the
+                // `'\n'` branch below: leaving it made one pass produce `" \n"`
+                // and the next produce `"\n"`, so normalizing twice differed.
+                while laid_out.ends_with(' ') {
+                    laid_out.pop();
+                }
+                let newlines = laid_out.chars().rev().take_while(|c| *c == '\n').count();
+                if newlines < 2 {
+                    laid_out.push('\n');
+                }
                 last_horizontal = false;
             }
             continue;
@@ -1598,6 +1607,24 @@ mod tests {
         // A lone `\n` is untouched, and CRLF drops the CR instead of adding a break.
         assert_eq!(orthographic_spacing("a\nb"), "a\nb");
         assert_eq!(orthographic_spacing("a\r\n\r\nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn a_space_before_a_carriage_return_is_idempotent() {
+        // The CR branch pushed a newline without stripping the space the run
+        // before it emitted, so one pass produced `"a \nb"` and the second
+        // produced `"a\nb"`: normalizing an already-normalized field differed.
+        for text in ["a \rb", "خط اول \rخط دوم", "a\n\n\rb", "a \r\rb"] {
+            let once = orthographic_spacing(text);
+            let twice = orthographic_spacing(&once);
+            assert_eq!(once, twice, "{text:?} was not idempotent");
+        }
+        let morph = MorphologyEngine::new();
+        for text in ["a \rb", "خط اول \rخط دوم"] {
+            let once = spacing(text, &morph);
+            let twice = spacing(&once, &morph);
+            assert_eq!(once, twice, "spacing on {text:?} was not idempotent");
+        }
     }
 
     #[test]
