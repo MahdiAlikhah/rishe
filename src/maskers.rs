@@ -1,11 +1,9 @@
-use crate::normalize_ops::{is_persian_letter, is_punctuation};
+use crate::normalize_ops::{is_digit, is_persian_letter, is_punctuation, PERSIAN_DIGITS};
 use crate::stopwords;
 use crate::utilities::word_boundary;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use std::sync::OnceLock;
 
-const PERSIAN_DIGITS: &str = "۰۱۲۳۴۵۶۷۸۹";
-const ARABIC_DIGITS: &str = "٠١٢٣٤٥٦٧٨٩";
 /// Arabic combining marks, U+064B..U+0656 plus U+0670.
 ///
 /// This is the same range `Normalizer::classify_char` drops, so
@@ -204,9 +202,34 @@ fn apply_chain_in_segments(
         pieces = next;
     }
 
+    let last = pieces.len().saturating_sub(1);
     for op in ops {
-        for piece in &mut pieces {
-            *piece = op.apply(piece, mask);
+        for (index, piece) in pieces.iter_mut().enumerate() {
+            // `apply` trims its result, which is right for a whole text and wrong
+            // here: trimming every piece merged `کتاب <URL> خوب` into
+            // `کتاب <URL>خوب`, dropping the word break around each placeholder.
+            // Mask the trimmed core and put the piece's own edges back, so only the
+            // outermost edges of the text lose whitespace, as `apply` intends.
+            let core = piece.trim();
+            if core.is_empty() {
+                continue;
+            }
+            let masked = op.apply(core, mask);
+            if masked == core {
+                continue;
+            }
+            let trimmed_start = piece.trim_start();
+            let leading = &piece[..piece.len() - trimmed_start.len()];
+            let trailing = &piece[piece.len() - (core.len() - core.trim_end().len())..];
+            let mut next = String::with_capacity(masked.len() + leading.len() + trailing.len());
+            if index > 0 {
+                next.push_str(leading);
+            }
+            next.push_str(&masked);
+            if index < last {
+                next.push_str(trailing);
+            }
+            *piece = next;
         }
     }
 
@@ -813,7 +836,7 @@ fn replace_words(text: &str, matcher: &AhoCorasick, mask: &str) -> String {
 pub fn mask_digits(text: &str, mask: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        if ch.is_ascii_digit() || PERSIAN_DIGITS.contains(ch) || ARABIC_DIGITS.contains(ch) {
+        if is_digit(ch) {
             out.push_str(mask);
         } else {
             out.push(ch);
@@ -1339,6 +1362,58 @@ mod tests {
             "the wider exclusion fabricated a placeholder: {out:?}"
         );
         assert_eq!(out, format!("{crowded} ا ر"));
+    }
+
+    #[test]
+    fn the_segment_fallback_keeps_the_space_around_a_placeholder() {
+        // Every shield character is taken, so the chain falls back to masking each
+        // segment on its own. Each piece was trimmed separately, so the word break
+        // on either side of a placeholder vanished: `کتاب <URL> خوب` came back as
+        // `کتاب <URL>خوب`. Only the text's own outer edges may lose whitespace.
+        let crowded: String = "اآءؤأئۀيرندهمتبسوکشزفگلعقخجپچحطصضغظذثژيكىة"
+            .chars()
+            .collect();
+        let text = format!("{crowded} کتاب <URL> خوب");
+        let out = apply_chain(&text, &[MaskOp::Punctuation, MaskOp::NonPersian], None);
+        assert!(
+            out.contains("<URL> خوب"),
+            "the space after a placeholder was dropped: {out:?}"
+        );
+        assert!(
+            out.contains("کتاب <URL>"),
+            "the space before a placeholder was dropped: {out:?}"
+        );
+        // A piece that no op changes keeps its own spacing untouched.
+        let plain = format!("{crowded} یک دو");
+        let untouched = apply_chain(&plain, &[MaskOp::Html], None);
+        assert_eq!(untouched, plain);
+    }
+
+    #[test]
+    fn digits_masks_every_digit_width_the_normalizer_knows() {
+        // The masker used to check only ASCII, Persian and Arabic-Indic digits, so
+        // circled, superscript, double-struck and fullwidth digits passed through
+        // unmasked while `normalize` mapped them: a leak on the redaction path.
+        // Everything here is a digit to `is_digit`, so every one gets masked.
+        for sample in ["②②②", "²³", "𝟚𝟛", "𝟑𝟛", "１２３", "₂", "١٢٣", "۱۲۳", "123"]
+        {
+            assert_eq!(
+                mask_digits(sample, "<N>"),
+                "<N>".repeat(sample.chars().count())
+            );
+        }
+        // A letter that merely looks numeric is not a digit.
+        for sample in ["متن", "الف1"] {
+            let masked = mask_digits(sample, "<N>");
+            assert!(
+                masked
+                    .chars()
+                    .filter(|c| *c != '<' && *c != '>' && *c != 'N')
+                    .count()
+                    >= 1,
+                "{sample:?} was masked as if it were all digits: {masked:?}"
+            );
+        }
     }
 
     #[test]

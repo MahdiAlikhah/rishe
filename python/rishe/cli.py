@@ -241,6 +241,18 @@ def _run(argv: Optional[List[str]] = None) -> int:
                 subparser.add_argument(
                     flag, default=argparse.SUPPRESS, help=argparse.SUPPRESS, **kwargs
                 )
+    # argparse takes `--flag=value` and treats `--` as end-of-options; the Rust
+    # parser does neither, so `normalize x --top=3` exited 0 here and 2 there.
+    # Rust's rule is the simpler one to state (an argument starting with `-` is an
+    # option or an error), so it is the one both binaries follow.
+    words = sys.argv[1:] if argv is None else list(argv)
+    for word in words:
+        if word == "--":
+            print("unknown option: --", file=sys.stderr)
+            return 2
+        if word.startswith("--") and "=" in word:
+            print(f"unknown option: {word}", file=sys.stderr)
+            return 2
     args = parser.parse_args(argv)
 
     if args.command is None:

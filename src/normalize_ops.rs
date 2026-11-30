@@ -30,6 +30,9 @@ type CharMap = HashMap<char, &'static str, BuildHasherDefault<CharHasher>>;
 
 const ZWNJ: char = '\u{200C}';
 
+/// The Persian digits, which `DIGIT_GROUPS` has only as replacements.
+pub(crate) const PERSIAN_DIGITS: &str = "۰۱۲۳۴۵۶۷۸۹";
+
 /// Words that cannot take a suffix of their own: prepositions, postpositions,
 /// conjunctions and the copula.
 ///
@@ -299,6 +302,22 @@ pub fn arabic_unicode(input: &str) -> Cow<'_, str> {
 /// Map Arabic, math and circled digits to Persian digits.
 pub fn digits(input: &str) -> Cow<'_, str> {
     mapped(input, DIGIT_TABLE.get_or_init(|| table(DIGIT_GROUPS)))
+}
+
+/// Whether `ch` is a digit this crate normalizes to a Persian digit.
+///
+/// `DIGIT_GROUPS` lists the Persian digits as targets but not as sources, so both
+/// halves are needed: the masker used to check only ASCII, Persian and
+/// Arabic-Indic, so `②`, `²`, `𝟚` and `１２３` stayed in the text while `normalize`
+/// turned them into digits — a leak, because masking is the redaction path.
+///
+/// `pub(crate)`, not `pub`: only the masker asks, and widening the frozen surface
+/// would cost a minor version for a helper.
+pub(crate) fn is_digit(ch: char) -> bool {
+    PERSIAN_DIGITS.contains(ch)
+        || DIGIT_TABLE
+            .get_or_init(|| table(DIGIT_GROUPS))
+            .contains_key(&ch)
 }
 
 /// Map punctuation variants to Persian punctuation.
@@ -1329,27 +1348,27 @@ const ARABIC_UNICODE_GROUPS: &[(&str, &str)] = &[
 ];
 
 const DIGIT_GROUPS: &[(&str, &str)] = &[
-    ("0٠𝟢𝟬", "۰"),
-    ("1١𝟣𝟭⑴⒈⓵①❶𝟙𝟷", "۱"),
-    ("2٢𝟤𝟮⑵⒉⓶②❷²𝟐𝟸𝟚", "۲"),
-    ("3٣𝟥𝟯⑶⒊⓷③❸³", "۳"),
-    ("4٤𝟦𝟰⑷⒋⓸④❹⁴", "۴"),
-    ("5٥𝟧𝟱⑸⒌⓹⑤❺⁵", "۵"),
-    ("6٦𝟨𝟲⑹⒍⓺⑥❻⁶", "۶"),
-    ("7٧𝟩𝟳⑺⒎⓻⑦❼⁷", "۷"),
-    ("8٨𝟪𝟴⑻⒏⓼⑧❽⁸۸", "۸"),
-    ("9٩𝟫𝟵⑼⒐⓽⑨❾⁹", "۹"),
-    ("⑽⒑⓾⑩", "۱۰"),
-    ("⑾⒒⑪", "۱۱"),
-    ("⑿⒓⑫", "۱۲"),
-    ("⒀⒔⑬", "۱۳"),
-    ("⒁⒕⑭", "۱۴"),
-    ("⒂⒖⑮", "۱۵"),
-    ("⒃⒗⑯", "۱۶"),
-    ("⒄⒘⑰", "۱۷"),
-    ("⒅⒙⑱", "۱۸"),
-    ("⒆⒚⑲", "۱۹"),
-    ("⒇⒛⑳", "۲۰"),
+    ("0٠۰⁰₀⓪０𝟎𝟘𝟢𝟬𝟶🯰", "۰"),
+    ("1¹١۱₁①⑴⒈⓵❶１𝟏𝟙𝟣𝟭𝟷🯱", "۱"),
+    ("2²٢۲₂②⑵⒉⓶❷２𝟐𝟚𝟤𝟮𝟸🯲", "۲"),
+    ("3³٣۳₃③⑶⒊⓷❸３𝟑𝟛𝟥𝟯𝟹🯳", "۳"),
+    ("4٤۴⁴₄④⑷⒋⓸❹４𝟒𝟜𝟦𝟰𝟺🯴", "۴"),
+    ("5٥۵⁵₅⑤⑸⒌⓹❺５𝟓𝟝𝟧𝟱𝟻🯵", "۵"),
+    ("6٦۶⁶₆⑥⑹⒍⓺❻６𝟔𝟞𝟨𝟲𝟼🯶", "۶"),
+    ("7٧۷⁷₇⑦⑺⒎⓻❼７𝟕𝟟𝟩𝟳𝟽🯷", "۷"),
+    ("8٨۸⁸₈⑧⑻⒏⓼❽８𝟖𝟠𝟪𝟴𝟾🯸", "۸"),
+    ("9٩۹⁹₉⑨⑼⒐⓽❾９𝟗𝟡𝟫𝟵𝟿🯹", "۹"),
+    ("⑩⑽⒑⓾", "۱۰"),
+    ("⑪⑾⒒", "۱۱"),
+    ("⑫⑿⒓", "۱۲"),
+    ("⑬⒀⒔", "۱۳"),
+    ("⑭⒁⒕", "۱۴"),
+    ("⑮⒂⒖", "۱۵"),
+    ("⑯⒃⒗", "۱۶"),
+    ("⑰⒄⒘", "۱۷"),
+    ("⑱⒅⒙", "۱۸"),
+    ("⑲⒆⒚", "۱۹"),
+    ("⑳⒇⒛", "۲۰"),
 ];
 
 const PUNCTUATION_GROUPS: &[(&str, &str)] = &[
@@ -1395,6 +1414,34 @@ mod tests {
     #[test]
     fn digits_normalizes_all_digit_sets() {
         assert_eq!(digits("1𝟮3٤٥⓺"), "۱۲۳۴۵۶");
+        // The hand-written rows listed some mathematical variants but not others
+        // (`𝟚` yes, `𝟛` no) and had no fullwidth or subscript digits at all, so
+        // `1` was not the only ASCII digit reaching the table.
+        assert_eq!(digits("１２３"), "۱۲۳");
+        assert_eq!(digits("₀₁₂"), "۰۱۲");
+        assert_eq!(digits("𝟑𝟛𝟥𝟯𝟹"), "۳۳۳۳۳");
+        assert_eq!(digits("🯰🯱"), "۰۱");
+    }
+
+    #[test]
+    fn is_digit_agrees_with_digits() {
+        // The masker asks `is_digit`; the normalizer asks `digits`. If they drift,
+        // a text is normalized into digits the masker would not redact.
+        for sample in "0١②²𝟚⑴⒈⓵①❶𝟙１𝟛₃３𝟹🯳".chars() {
+            assert!(
+                is_digit(sample),
+                "{sample:?} is a digit but is_digit said no"
+            );
+            assert!(
+                digits(&sample.to_string())
+                    .chars()
+                    .all(|ch| PERSIAN_DIGITS.contains(ch)),
+                "{sample:?} did not normalize to a Persian digit"
+            );
+        }
+        for sample in "کتابabc x".chars() {
+            assert!(!is_digit(sample), "{sample:?} is not a digit");
+        }
     }
 
     #[test]

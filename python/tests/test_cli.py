@@ -392,6 +392,25 @@ class ExitCodeContractTest(unittest.TestCase):
             with self.subTest(args=args[1:]):
                 self.assert_exit(2, *args)
 
+    def test_a_flag_value_in_one_word_is_a_usage_error(self):
+        """argparse takes `--flag=value`; the Rust parser does not.
+
+        `normalize x --top=3` and `mask x --maskers=url` exited 0 here and 2 there,
+        and the code comment claimed Rust took the form too. A bare `--` is the same
+        disagreement: argparse reads it as end-of-options and Rust as an unknown
+        option.
+        """
+        for args in (
+            ("normalize", "متن", "--top=3"),
+            ("mask", "متن", "--maskers=url"),
+            ("summarize", "متن", "--top=2"),
+            ("normalize", "متن", "--"),
+        ):
+            with self.subTest(args=args[1:]):
+                self.assert_exit(2, *args)
+        # The two-word form still works, so the guard is not "no options".
+        self.assert_exit(0, "normalize", "متن", "--top", "3")
+
     def test_unparseable_date_exits_1(self):
         self.assert_exit(1, "date", "این یک تاریخ نیست")
 

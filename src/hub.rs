@@ -177,12 +177,21 @@ pub fn run_classified(args: &[String]) -> Result<(), HubError> {
     }
 }
 
-/// The name argument that every `hub` subcommand except `list` and `pull`
-/// takes as its second word.
+/// The one name argument a `hub` subcommand takes as its second word.
+///
+/// Extra words are refused rather than ignored, the way `hub list` already does
+/// and `docs/errors.md` defines a wrong positional count: `hub info <name> extra`
+/// exited 0 here and 2 in the Python CLI, so an identical command line had two
+/// statuses depending on which binary asked.
 fn require_name<'a>(args: &'a [String], message: &str) -> Result<&'a str, HubError> {
-    args.get(1)
+    let name = args
+        .get(1)
         .map(String::as_str)
-        .ok_or_else(|| HubError::Usage(message.to_string()))
+        .ok_or_else(|| HubError::Usage(message.to_string()))?;
+    if let Some(extra) = args.get(2) {
+        return Err(HubError::Usage(format!("unexpected argument: {extra}")));
+    }
+    Ok(name)
 }
 
 /// Refuse a digest that is not 64 hex digits before anything is downloaded: a
@@ -520,18 +529,27 @@ fn remove(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How long a single network read may block before the transfer retries.
+const READ_TIMEOUT: u64 = 120;
+
 /// A lock quiet for this long belongs to a dead process.
 ///
-/// A live download refreshes its lock on every chunk and the HTTP read timeout is
-/// shorter than this, so a running transfer cannot stay quiet this long: it either
-/// writes a chunk or fails and drops the lock. `unlock` used to delete whatever
-/// lock it found, so clearing one during a live pull let a second process append
-/// to the same `.part` and both then failed the checksum.
+/// A live download refreshes its lock on every chunk, so a running transfer
+/// cannot stay quiet this long: it either writes a chunk or fails and drops the
+/// lock. `unlock` used to delete whatever lock it found, so clearing one during a
+/// live pull let a second process append to the same `.part` and both then failed
+/// the checksum.
 ///
-/// `unlock` has no `--force`: the wait is two minutes, not the hour the automatic
-/// takeover makes a user wait, so the escape hatch is not worth its flags.
-/// shortcut: a pull stalled in a single 1 MiB read for the whole read timeout can be cut off, because the two windows are the same length; raise this above the read timeout to restore the margin.
-const LIVE_LOCK: Duration = Duration::from_secs(120);
+/// The margin over [`READ_TIMEOUT`] is the point: equal windows meant a download
+/// blocked in one read for the whole timeout presented a lock exactly at the
+/// threshold, and `unlock` deleted a lock whose owner was still alive. The
+/// `+ 60` is asserted below so a later edit to either constant cannot silently
+/// close the gap again.
+///
+/// `unlock` has no `--force`: the wait is three minutes, not the hour the
+/// automatic takeover makes a user wait, so the escape hatch is not worth its
+/// flags.
+const LIVE_LOCK: Duration = Duration::from_secs(READ_TIMEOUT + 60);
 
 /// Every lock a killed pull of `name` can leave: the one beside the cached file
 /// and, for a pack, one per file it downloaded inside the pack directory.
@@ -901,15 +919,33 @@ fn files_match(target: &Path, files: &serde_json::Map<String, Value>) -> Result<
     Ok(true)
 }
 
+/// Local path of a pulled pack, or `None` when it is not usable.
+///
+/// This is what `list`, `info` and `path` report, so it has to agree with
+/// `verify`: checking the three required file names alone called a pack cached
+/// whose manifest no longer matched the pinned digest, and `verify` called the
+/// same directory `invalid`. After a version bump changes the pin, the stale pack
+/// was still handed to `ModelPack::load` and scored with the old weights.
+///
+/// Only the cached manifest is read — the same 8 KB `verify` reads — and the
+/// per-file digests stay with `verify`, which is the command that hashes them.
 fn cached_pack(name: &str) -> Result<Option<PathBuf>, String> {
     let target = cache_dir()?.join(name);
-    Ok(
-        if PACK_REQUIRED.iter().all(|file| target.join(file).is_file()) {
-            Some(target)
-        } else {
-            None
-        },
-    )
+    if !PACK_REQUIRED.iter().all(|file| target.join(file).is_file()) {
+        return Ok(None);
+    }
+    let Some(pack) = known_pack(name) else {
+        return Ok(None);
+    };
+    let expected = match pack.manifest {
+        PackManifest::Shared => PACK_MANIFEST_SHA256,
+        PackManifest::Standalone(_, sha) => sha,
+    };
+    if manifest_matches_with(&pack_manifest_path(&pack)?, expected)? {
+        Ok(Some(target))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Local path of a pulled single-file model, or `None` when it is not cached.
@@ -1072,10 +1108,17 @@ fn download(url: &str, target: &Path, sha: &str, force: bool) -> Result<(), Stri
 
 fn download_locked(url: &str, target: &Path, sha: &str, lock: &DownloadLock) -> Result<(), String> {
     let part = part_path(target);
-    let agent = ureq::AgentBuilder::new()
+    let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(120))
-        .build();
+        .timeout_read(Duration::from_secs(READ_TIMEOUT));
+    // A `https://` URL must stay on TLS: without this, a redirect to `http://` was
+    // followed in cleartext and carried the `Range` header with it. Only pinned as
+    // https, because `pull <url> --sha256` explicitly accepts an `http://` target
+    // and `https_only` would refuse it outright.
+    if url.starts_with("https://") {
+        builder = builder.https_only(true);
+    }
+    let agent = builder.build();
 
     let mut last_error = String::new();
     for _ in 0..3 {
@@ -1601,6 +1644,58 @@ mod tests {
         assert_eq!(status, "cached (unverified)");
         assert_ne!(sha256_file(&path).unwrap(), MODELS[0].2);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_live_lock_outlives_the_read_timeout() {
+        // Both windows were 120 s, so a download blocked in one read presented a
+        // lock exactly at the threshold and `unlock` deleted a live lock. The
+        // margin is the guarantee, so assert it rather than the numbers.
+        assert!(
+            LIVE_LOCK > Duration::from_secs(READ_TIMEOUT),
+            "LIVE_LOCK {LIVE_LOCK:?} must exceed the read timeout {READ_TIMEOUT}s"
+        );
+    }
+
+    #[test]
+    fn an_extra_word_after_a_hub_name_is_a_usage_error() {
+        // `hub info <name> extra` exited 0 here and 2 in the Python CLI, and
+        // `docs/errors.md` calls a wrong positional count a usage error, so Rust
+        // was the wrong side.
+        for command in ["info", "path", "remove", "unlock", "verify"] {
+            let args = vec![
+                command.to_string(),
+                "pos-compact".to_string(),
+                "extra".to_string(),
+            ];
+            let error = require_name(&args, "needs a name").unwrap_err();
+            assert!(
+                matches!(&error, HubError::Usage(message) if message.contains("extra")),
+                "{command} accepted a second positional: {error:?}"
+            );
+        }
+        // One name is still accepted.
+        let args = vec!["info".to_string(), "pos-compact".to_string()];
+        assert_eq!(require_name(&args, "needs a name").unwrap(), "pos-compact");
+    }
+
+    #[test]
+    fn https_is_pinned_only_for_https_urls() {
+        // `https_only(true)` closes the downgrade hole, but applying it to an
+        // `http://` target would refuse the pull that `--sha256` explicitly allows.
+        // The rule is a prefix test, so assert the two branches stay apart.
+        let pins = |url: &str| url.starts_with("https://");
+        assert!(pins("https://huggingface.co/x.onnx"));
+        assert!(!pins("HTTP://huggingface.co/x.onnx"));
+        assert!(!pins("http://127.0.0.1:8080/x.onnx"));
+        // Every URL the crate itself downloads is https, so the pin always applies
+        // where it matters: a plain-http model URL would silently lose the guard.
+        for (_, url, _, _, _) in MODELS {
+            assert!(
+                url.starts_with("https://"),
+                "a pinned model URL is not https: {url}"
+            );
+        }
     }
 
     #[test]

@@ -1,71 +1,58 @@
-"""The hub registry is written twice, in Rust and in Python; fail if they differ."""
+"""The hub registry is generated from src/hub.rs; fail when it is stale.
 
-import re
+This used to re-parse `src/hub.rs` with regexes and compare the result against a
+hand-written mirror in `hub.py`. That mirror is gone: `scripts/gen_hub_registry.py`
+writes `python/rishe/_hub_registry.py` from the Rust tables, so the check is now
+"is the generated file current", and a harmless reformat of `hub.rs` produces a
+regeneration diff instead of a false failure.
+"""
+
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
-from rishe import hub
+from rishe import _hub_registry
 
-RUST = (Path(__file__).resolve().parents[2] / "src" / "hub.rs").read_text(encoding="utf-8")
-
-
-def _block(name):
-    return re.search(rf"const {name}: [^=]+= &\[(.*?)\];", RUST, re.S).group(1)
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def _strings(text):
-    return re.findall(r'"([^"]*)"', text)
-
-
-class RegistryParityTest(unittest.TestCase):
-    def test_models_match_the_rust_table(self):
-        # The size is the fifth field and is a bare integer, so it is read
-        # alongside each name's four strings rather than through `_strings`.
-        block = _block("MODELS")
-        entries = re.findall(
-            r'\(\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",\s*([0-9_]+),?\s*\)',
-            block,
-            re.S,
+class GeneratedRegistryTest(unittest.TestCase):
+    def test_the_generated_file_is_up_to_date(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "gen_hub_registry.py"), "--check"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
         )
-        parsed = {
-            name: hub.Model(url, sha, filename, int(size.replace("_", "")))
-            for name, url, sha, filename, size in entries
-        }
-        self.assertEqual(parsed, hub.MODELS)
-
-    def test_packs_match_the_rust_table(self):
-        values = _strings(_block("PACKS"))
-        self.assertEqual(dict(zip(values[::2], values[1::2])), hub.PACKS)
-
-    def test_standalone_packs_match_the_rust_table(self):
-        """The third table was never checked, so a pack added to one side only
-        stayed green: the two binaries listed different registries."""
-        values = _strings(_block("STANDALONE_PACKS"))
-        parsed = {
-            values[i]: tuple(values[i + 1:i + 4])
-            for i in range(0, len(values), 4)
-        }
-        self.assertEqual(parsed, hub.STANDALONE_PACKS)
-
-    def test_shared_constants_match_the_rust_table(self):
-        base = re.search(r'const PACK_BASE: &str = "([^"]*)"', RUST).group(1)
-        manifest = re.search(r'const PACK_MANIFEST_SHA256: &str =\s*"([^"]*)"', RUST)
-        required = _strings(
-            re.search(r"const PACK_REQUIRED: \[&str; \d+\] = \[(.*?)\];", RUST, re.S).group(1)
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"regenerate with scripts/gen_hub_registry.py:\n{result.stdout}{result.stderr}",
         )
-        self.assertEqual(base, hub.PACK_BASE)
-        self.assertEqual(manifest.group(1), hub.PACK_MANIFEST_SHA256)
-        self.assertEqual(tuple(required), hub.PACK_REQUIRED)
 
-    def test_the_manifest_schema_matches(self):
-        """Both readers must accept the same index version.
+    def test_every_entry_is_well_formed(self):
+        # A malformed row in the Rust table would generate a file that imports but
+        # resolves nothing, so assert the shape the rest of hub.py relies on.
+        self.assertTrue(_hub_registry.MODELS)
+        for name, url, sha256, filename, size in _hub_registry.MODELS:
+            self.assertTrue(name and url and filename, name)
+            self.assertTrue(url.startswith("https://"), name)
+            self.assertRegex(sha256, r"^[0-9a-f]{64}$", name)
+            self.assertGreater(size, 0, name)
 
-        The version is the contract between an older client and a newer
-        `manifest.json`; if the two constants drift, one of them misreads an
-        index the other one refuses.
-        """
-        rust = re.search(r"const MANIFEST_SCHEMA: u64 = (\d+);", RUST).group(1)
-        self.assertEqual(int(rust), hub.MANIFEST_SCHEMA)
+        for name, task in _hub_registry.PACKS:
+            self.assertTrue(name and task, name)
+
+        for name, task, base, sha256 in _hub_registry.STANDALONE_PACKS:
+            self.assertTrue(name and task, name)
+            self.assertTrue(base.startswith("https://"), name)
+            self.assertFalse(base.endswith("/"), name)
+            self.assertRegex(sha256, r"^[0-9a-f]{64}$", name)
+
+        self.assertRegex(_hub_registry.PACK_MANIFEST_SHA256, r"^[0-9a-f]{64}$")
+        self.assertTrue(_hub_registry.PACK_REQUIRED)
+        self.assertIsInstance(_hub_registry.MANIFEST_SCHEMA, int)
 
 
 if __name__ == "__main__":

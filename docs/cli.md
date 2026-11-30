@@ -175,8 +175,10 @@ interrupted manifest download. A killed pull also leaves a `.lock` that refuses 
 retry for an hour; `hub unlock <name>` clears it without deleting the cached
 files (`--force` re-downloads but does not bypass the lock). A lock that a
 running download is still refreshing is refused: deleting it would let a second
-process append to the same `.part`. A download refreshes its lock on every chunk,
-so a lock quiet for two minutes is the one `unlock` will clear.
+process append to the same `.part`. A download refreshes its lock on every chunk
+and a single read times out after two minutes, so a lock quiet for three minutes is
+the one `unlock` will clear: the extra minute is the margin that keeps a live pull
+from being cut off exactly at the read timeout.
 
 `hub pull <url>` needs a URL that ends in a plain file name, and the file lands in
 the cache directory. A URL whose last segment is empty, `.`/`..`, or that contains

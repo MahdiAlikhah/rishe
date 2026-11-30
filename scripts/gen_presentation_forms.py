@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import unicodedata
 
 # The generator wrote to one machine's absolute path, so it could not be re-run
@@ -38,7 +39,25 @@ for lo, hi in ranges:
         entries.append((cp, mapped))
 
 entries.sort()
-print("entries:", len(entries))
+
+# `normalize_char` asks `alphabet_char` first and only then `presentation::expand`,
+# so a form whose character `ALPHABET_GROUPS` already covers can never reach this
+# table. 199 of the 728 rows were such dead entries: `normalize('ﭐ')` returned `ا`
+# from the alphabet table, never the `ٱ` this file mapped it to. Skip them so a
+# regeneration shrinks the table instead of restoring the dead weight.
+_alphabet = pathlib.Path(_root, "src", "normalize_ops.rs").read_text(encoding="utf-8")
+_alphabet_block = _alphabet[
+    _alphabet.index("const ALPHABET_GROUPS") : _alphabet.index("];", _alphabet.index("const ALPHABET_GROUPS"))
+]
+covered = set()
+for source in re.findall(r'\("([^"]*)",', _alphabet_block):
+    covered.update(source)
+
+reachable = [(cp, mapped) for cp, mapped in entries if chr(cp) not in covered]
+skipped = len(entries) - len(reachable)
+print("entries:", len(entries), "skipped (covered by ALPHABET_GROUPS):", skipped)
+
+entries = reachable
 
 def rust_str(s):
     out = []

@@ -131,18 +131,67 @@ class PackCacheTest(unittest.TestCase):
                 self.assertEqual(hub.PACKS["depparse-compact"], "depparse")
                 target = Path(root) / "models" / "pos-compact"
                 target.mkdir(parents=True)
-                for name in hub.PACK_REQUIRED:
-                    (target / name).write_bytes(b"x")
-                self.assertEqual(hub.cached("pos-compact"), target)
-                self.assertEqual(hub.path("pos-compact"), target)
-                self.assertEqual(hub.info("pos-compact")["path"], str(target))
-                self.assertTrue(hub.remove("pos-compact"))
-                self.assertFalse(hub.remove("pos-compact"))
+                files = {name: b"data-" + name.encode() for name in hub.PACK_REQUIRED}
+                for name, data in files.items():
+                    (target / name).write_bytes(data)
+                # The three required names alone are no longer enough: `cached` now
+                # checks the manifest pin, so `list`/`path` agree with `verify`.
                 self.assertIsNone(hub.cached("pos-compact"))
+                manifest = {
+                    "tasks": {
+                        "pos": {
+                            "files": {
+                                name: {"sha256": hashlib.sha256(data).hexdigest()}
+                                for name, data in files.items()
+                            }
+                        }
+                    }
+                }
+                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+                with patch.object(hub, "PACK_MANIFEST_SHA256", digest):
+                    self.assertEqual(hub.cached("pos-compact"), target)
+                    self.assertEqual(hub.path("pos-compact"), target)
+                    self.assertEqual(hub.info("pos-compact")["path"], str(target))
+                    self.assertTrue(hub.remove("pos-compact"))
+                    self.assertFalse(hub.remove("pos-compact"))
+                    self.assertIsNone(hub.cached("pos-compact"))
                 with self.assertRaises(ValueError):
                     hub.cached("unknown")
                 with self.assertRaises(FileNotFoundError):
                     hub.path("ner-compact")
+
+    def test_a_pack_whose_manifest_pin_moved_is_not_cached(self):
+        """After a version bump the old pack was still reported `cached`.
+
+        `verify` called the same directory `invalid` and the stale weights were
+        still loaded, because only the three required file names were checked.
+        """
+        with tempfile.TemporaryDirectory() as root:
+            with patch.dict(os.environ, {"RISHE_HOME": root}):
+                target = Path(root) / "models" / "pos-compact"
+                target.mkdir(parents=True)
+                files = {name: b"data-" + name.encode() for name in hub.PACK_REQUIRED}
+                for name, data in files.items():
+                    (target / name).write_bytes(data)
+                manifest = {
+                    "tasks": {
+                        "pos": {
+                            "files": {
+                                name: {"sha256": hashlib.sha256(data).hexdigest()}
+                                for name, data in files.items()
+                            }
+                        }
+                    }
+                }
+                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                # A pin for a manifest this cache does not hold, i.e. the old pack
+                # after an upgrade.
+                with patch.object(hub, "PACK_MANIFEST_SHA256", "0" * 64):
+                    self.assertIsNone(hub.cached("pos-compact"))
+                    self.assertFalse(hub.verify("pos-compact"))
 
     def test_a_directory_at_the_cache_path_is_not_a_cached_model(self):
         """`cached` used `exists()`, so a directory counted as a pulled model.

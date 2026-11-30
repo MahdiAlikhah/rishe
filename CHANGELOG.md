@@ -9,6 +9,27 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.0.15] - 2026-11-30
+
+### Fixed
+
+- `hub pull` followed an `https://` → `http://` redirect in cleartext and carried the `Range` header across it. The SHA-256 still gated the bytes, so this was confidentiality and forced bandwidth rather than wrong data. The download agent now sets `https_only(true)`, but only for an `https://` URL: `pull <url> --sha256` accepts an `http://` target on purpose, and a blanket pin would refuse it.
+- The `LIVE_LOCK` window equalled the read timeout, so a download blocked in one read presented a lock exactly at the threshold and `hub unlock` deleted a lock whose owner was alive. It is now 60 s above the read timeout, and the `READ_TIMEOUT` constant both are derived from makes that margin assertable instead of a comment. `docs/cli.md` said "two minutes"; it says three.
+- `hub list`, `hub info` and `hub path` called a pack cached when the three required file names existed, while `hub verify` called the same directory `invalid`. After a version bump changed the manifest pin, the stale pack still loaded and scored with the old weights. `cached_pack` now checks the cached manifest against the pin, so the two commands agree; the per-file digests stay with `verify`, which is the command that hashes them.
+- `hub info <name> extra` exited 0 where the Python CLI exited 2, and `docs/errors.md` defines a wrong positional count as a usage error. Every `hub` subcommand that takes a name now refuses a second word.
+- `--top=3` and `--maskers=url` were accepted by the Python CLI and refused by the Rust binary, which is the opposite of what the code comment claimed. Argparse's `--flag=value` and its end-of-options `--` are now refused on the Python side too: the Rust rule (an argument starting with `-` is an option or an error) is the one both binaries follow.
+- The digits masker leaked circled, superscript, double-struck, subscript and fullwidth digits — `mask --maskers digits` left `②`, `²`, `𝟚` and `１２３` in the text while `normalize` mapped all of them. The masker and the normalizer now consult one predicate. The root cause was wider than the masker: `DIGIT_GROUPS` itself listed `𝟚` but not `𝟛`, and held no fullwidth or subscript form, so `normalize` leaked them too. The 0–9 rows are generated from NFKC by `scripts/gen_digit_groups.py`, which covers every width in one rule.
+- When all shield characters were taken, the masker fell back to masking each placeholder-separated segment on its own and trimmed every piece, so `کتاب <URL> خوب` came back as `کتاب <URL>خوب` and lost the word break on both sides of every placeholder. Only the text's own outer edges lose whitespace now.
+
+### Tests
+
+- Regression tests for each fix above: the live-lock margin, the extra positional, the https-only branch, the digit widths and the `is_digit`/`digits` agreement, the segment-fallback spacing, and both CLI argument forms.
+- `python/tests/test_hub_registry.py` re-parsed `src/hub.rs` with regexes to compare it against a hand-written copy of the registry in `hub.py`, so any harmless reformat of the Rust file failed the test. The Rust tables are now the single source: `scripts/gen_hub_registry.py` generates `python/rishe/_hub_registry.py`, and the test checks the generated file is current. The generator tolerates reformatting because it parses values, not layout.
+
+### Changed
+
+- 199 of the 728 rows in `PRESENTATION_FORMS` were unreachable: `normalize` asks the `alphabet` table first and only then this one, and those 199 characters are all covered by the alphabet table, which maps some of them to a different letter (`U+FB50` became `ا`, never the `ٱ` the presentation row held). The generator now skips characters the alphabet table already covers, so the table is 529 rows. `normalize` output is unchanged for every presentation form — verified against a build with the full table.
+
 ## [1.0.14] - 2026-11-29
 
 ### Fixed
@@ -1593,7 +1614,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...HEAD
+[1.0.15]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.12...v1.0.13
 [1.0.12]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.11...v1.0.12

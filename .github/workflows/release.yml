@@ -40,6 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python scripts/api_surface.py --check
+      - run: python scripts/gen_hub_registry.py --check
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

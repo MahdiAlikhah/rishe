@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Dict, NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
+from . import _hub_registry as _registry
+
 __all__ = [
     "MODELS",
     "PACKS",
@@ -50,32 +52,11 @@ class Model(NamedTuple):
 
 
 MODELS: Dict[str, Model] = {
-    "rishe-embed-fa-300-v2": Model(
-        url="https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300-v2/rishe-embed-fa-300-v2.rvec",
-        sha256="b870a2d88dc04cadaf117d7fb8aad07264c640293adb8689e69cac3d123a37f1",
-        filename="rishe-embed-fa-300-v2.rvec",
-        size=41_849_368,
-    ),
-    "rishe-embed-fa-300": Model(
-        url="https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/embeddings/rishe-embed-fa-300.vec",
-        sha256="afed6aa266e07745ce7b6b1e2f6600f6f0373dc91e197902d7305e19d2d35bf5",
-        filename="rishe-embed-fa-300.vec",
-        size=135_072_816,
-    ),
-    "hazm-fasttext-300": Model(
-        url="https://huggingface.co/roshan-research/hazm-word-embedding/resolve/main/fasttext_skipgram_300.vec",
-        sha256="43054876a1a3a62a067ad51304957f5f69fbca1620ca2fe610da6d4c9c8d2d04",
-        filename="hazm-fasttext-300.vec",
-        size=2_331_119_138,
-    ),
+    name: Model(url=url, sha256=sha256, filename=filename, size=size)
+    for name, url, sha256, filename, size in _registry.MODELS
 }
 
-PACKS: Dict[str, str] = {
-    "pos-compact": "pos",
-    "ner-compact": "ner",
-    "ezafe-compact": "ezafe",
-    "depparse-compact": "depparse",
-}
+PACKS: Dict[str, str] = dict(_registry.PACKS)
 
 # Packs that carry their own manifest instead of the shared registry one.
 #
@@ -85,31 +66,20 @@ PACKS: Dict[str, str] = {
 # fatal, so adding a task there would break `hub pull` for *all* packs on
 # installs that already exist. A separate manifest lets a new pack ship without
 # touching the shared index.
+#
+# `rishe-vector-e5-small-fa` and `rishe-rerank-mmarco-minilmv2` are single-head
+# packs. `merged-compact` is one pack with three heads (POS, NER, ezafe) over a
+# shared backbone: the task is `merged`, a pack identity rather than a single
+# head, and the caller picks the head when loading. It must stay one name,
+# because the cache stores each pack name in its own directory, so a name per
+# head would download the 45 MiB backbone three times and defeat the merge.
 STANDALONE_PACKS: Dict[str, Tuple[str, str, str]] = {
-    "rishe-vector-e5-small-fa": (
-        "sentence",
-        "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/vector/e5-small-fa",
-        "129737d3fa726182313db093a956e5d062440f414e4125de54c2bfe5c8f4089b",
-    ),
-    "rishe-rerank-mmarco-minilmv2": (
-        "rerank",
-        "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/rerank/mmarco-minilmv2",
-        "0997d3f3e97c25de266ee4eaf48189aa3ac1a6be4a728e3095b71810552ccb23",
-    ),
-    # One pack, three heads (POS, NER, ezafe) over a shared backbone. The task is
-    # `merged`, a pack identity rather than a single head: the caller picks the
-    # head when loading. It must stay one name, because the cache stores each pack
-    # name in its own directory, so a name per head would download the 45 MiB
-    # backbone three times and defeat the point of merging them.
-    "merged-compact": (
-        "merged",
-        "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main/merged/merged-compact",
-        "820a5d37fda540eeea672cf7f484b809a4fc696b2440ee0fdf83fc6d98ce60b3",
-    ),
+    name: (task, base, sha256)
+    for name, task, base, sha256 in _registry.STANDALONE_PACKS
 }
-PACK_BASE = "https://huggingface.co/MahdiAlikhah/rishe-models/resolve/main"
-PACK_MANIFEST_SHA256 = "60885efc0680a47a3f7efbd3bc699c19766dc33c6b072b44c31086811d43f12e"
-PACK_REQUIRED = ("model.onnx", "tokenizer.json", "labels.json")
+PACK_BASE = _registry.PACK_BASE
+PACK_MANIFEST_SHA256 = _registry.PACK_MANIFEST_SHA256
+PACK_REQUIRED = _registry.PACK_REQUIRED
 
 # The registry manifest (`manifest.json`) is versioned independently of the pack
 # files. A missing "schema" field means MANIFEST_SCHEMA (the only version
@@ -225,10 +195,24 @@ def cached(name: str) -> Optional[Path]:
     """Return the cached path of a model or pack, or ``None`` when missing.
 
     Models resolve to a file, task packs to a directory.
+
+    A pack also has its cached manifest checked against the pinned digest, because
+    this is what ``list``, ``info`` and ``path`` report and it has to agree with
+    ``verify``: the three required file names alone called a pack cached whose
+    manifest no longer matched the pin, so a stale pack was still loaded and
+    scored with the old weights. Mirrors ``cached_pack`` in src/hub.rs; the
+    per-file digests stay with ``verify``, which hashes them.
     """
     if is_pack(name):
         target = cache_dir() / name
-        return target if all((target / file).is_file() for file in PACK_REQUIRED) else None
+        if not all((target / file).is_file() for file in PACK_REQUIRED):
+            return None
+        manifest_path = cache_dir() / _pack_manifest_name(name)
+        if not manifest_path.is_file():
+            return None
+        if _sha256(manifest_path) != _pack_manifest_digest(name):
+            return None
+        return target
     model = MODELS.get(name)
     if model is None:
         raise ValueError(_unknown(name))
@@ -366,7 +350,9 @@ _STALE_LOCK_SECONDS = 3600
 
 # A lock quiet for this long belongs to a dead process; mirrored by `LIVE_LOCK` in
 # src/hub.rs. A live download refreshes its lock on every chunk, so this only has
-# to exceed the 60 s read timeout, not the takeover window.
+# to exceed this file's own 60 s read timeout, not the takeover window. It does:
+# 120 s against 60 s. The Rust side reads with a 120 s timeout and keeps the same
+# 60 s margin, so its number is 180.
 _LIVE_LOCK_SECONDS = 120
 
 # Windows device names; mirrored by `infer_filename` in src/hub.rs.
