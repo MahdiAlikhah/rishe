@@ -214,7 +214,12 @@ class StubMatchesExtensionTest(unittest.TestCase):
                     continue  # slots like __eq__ only report (*args, **kwargs)
                 else:
                     real = getattr(real_cls, fn.name)
-                expected = real_params(real)
+                try:
+                    expected = real_params(real)
+                except ValueError:
+                    # Python 3.9 cannot read a compiled class's constructor
+                    # signature; 3.10+ checks it.
+                    continue
                 with self.subTest(f"{cls.name}.{fn.name}"):
                     self.assertEqual(stub_params(fn), expected)
                 checked += 1
