@@ -7,9 +7,8 @@ use std::sync::OnceLock;
 /// Arabic combining marks, U+064B..U+0656 plus U+0670.
 ///
 /// This is the same range `Normalizer::classify_char` drops, so
-/// `compat(remove_diacritics=True)` and `normalize` agree: the masker used to
-/// list only the eight harakat, which left `ا` + U+0653 MADDAH (`آب`) alone and
-/// made the compatibility layer disagree with itself.
+/// `compat(remove_diacritics=True)` and `normalize` agree. Listing
+/// only the eight harakat would leave`ا` + U+0653 MADDAH (`آب`) alone.
 const DIACRITICS: &str = "\u{064B}\u{064C}\u{064D}\u{064E}\u{064F}\u{0650}\u{0651}\u{0652}\u{0653}\u{0654}\u{0655}\u{0656}\u{0670}";
 const VS16: char = '\u{FE0F}';
 const ZWJ: char = '\u{200D}';
@@ -19,8 +18,8 @@ const OFFENSIVE_WORDS: &str = include_str!("../data/offensive_words.txt");
 /// Masker names used, in this order, when a caller gives none.
 ///
 /// One list for the crate, both CLIs and the Python package; a new masker is
-/// added here only if it is safe to run on every text. `apply_chain` shields
-/// the `<URL>`/`<EMAIL>` placeholders, so the later maskers cannot eat them.
+/// added here only if it is safe to run on every text. `apply_chain` keeps
+/// the `<URL>`/`<EMAIL>` placeholders out of every later masker's reach, so the later maskers cannot eat them.
 pub const DEFAULT_MASKERS: [&str; 10] = [
     "url",
     "email",
@@ -113,79 +112,15 @@ impl MaskOp {
     }
 }
 
-/// Stand-ins absent from `text` and from the caller's `mask`, one per protected
-/// string.
+/// Run one masker on `text` without letting it see a protected placeholder:
+/// split at the placeholders, mask each piece on its own, and rejoin. Nothing is
+/// substituted, so nothing can be fabricated.
 ///
 /// A masker only sees a string, so `html` read `<URL>` as a tag and deleted it,
-/// and `non_persian`/`punctuation` ate its letters: the placeholders have to be
-/// swapped out between stages.
-///
-/// The stand-in has to survive every masker, and no masker may be able to create
-/// one. A Persian letter that appears in neither the text nor the mask does both:
-/// `non_persian` keeps Persian letters, so it survives, and since the character is
-/// in no input, no deletion can join two of them.
-///
-/// "In no input" is not enough on its own: `html` decodes `&#1587;` into `س` and
-/// `diacritics` composes `ا` + maddah into `آ`, so a masker can *write* a character
-/// the text never held, and the swap-back then turned that letter into a `<URL>`
-/// the input never had. The characters an op can produce are excluded too.
-///
-/// Each stand-in is **one** character, never a run. A run is not safe even when
-/// its character is absent: a masker deletes characters, and deleting what sits
-/// between two runs glues them into a wider run. A single character cannot be
-/// built by deletion, so the class of bug is gone rather than patched again.
-///
-/// Fewer than `count` free characters means the text holds every Persian letter;
-/// `apply_chain` then masks the segments between placeholders instead of shielding.
-fn build_shields(text: &str, mask: &str, count: usize, ops: &[MaskOp]) -> Vec<String> {
-    // Persian letters, most to least common in running text. All of
-    // `PERSIAN_LETTERS` plus the four Arabic-coded letters `non_persian` keeps.
-    const CANDIDATES: &[char] = &[
-        'ا', 'ر', 'ن', 'د', 'ی', 'ه', 'م', 'ت', 'ب', 'س', 'و', 'ک', 'ش', 'ز', 'ف', 'گ', 'ل', 'ع',
-        'ق', 'خ', 'ج', 'پ', 'چ', 'ح', 'ط', 'ص', 'ض', 'غ', 'ظ', 'ذ', 'ث', 'ژ', 'آ', 'ء', 'ؤ', 'أ',
-        'ئ', 'ۀ', 'ي', 'ك', 'ى', 'ة',
-    ];
-    let written = characters_an_op_can_write(text, ops);
-    CANDIDATES
-        .iter()
-        .copied()
-        .filter(|ch| !text.contains(*ch) && !mask.contains(*ch) && !written.contains(*ch))
-        .take(count)
-        .map(|ch| ch.to_string())
-        .collect()
-}
-
-/// The text as the character-writing ops would rewrite it, so a stand-in is not
-/// taken from the letters one of them can introduce.
-fn characters_an_op_can_write(text: &str, ops: &[MaskOp]) -> String {
-    let mut written = String::new();
-    for op in ops {
-        match op {
-            // `html_unescape` itself has no early return, but `mask_html` skips
-            // text with neither `<` nor `&` before calling it, so without this
-            // guard the check cost a second pass and an allocation on every
-            // ordinary text that `html` could not have changed anyway.
-            MaskOp::Html if text.contains(['<', '&']) => written.push_str(&html_unescape(text)),
-            MaskOp::Diacritics => {
-                if let Some(composed) = crate::normalizer::compose_decomposed(text) {
-                    written.push_str(&composed);
-                }
-            }
-            _ => {}
-        }
-    }
-    written
-}
-
-/// Mask `text` when no shield character is free: split at the placeholders so no
-/// masker can see across one, then mask each piece on its own. Nothing is
-/// substituted, so nothing can be fabricated.
-fn apply_chain_in_segments(
-    text: &str,
-    ops: &[MaskOp],
-    mask: Option<&str>,
-    protected: &[&str],
-) -> String {
+/// and `non_persian`/`punctuation` would eat its letters. Letter stand-ins for
+/// the placeholders do not work either (a masker could delete or write one), so
+/// no masker sees a placeholder at all.
+fn apply_in_segments(text: &str, op: MaskOp, mask: Option<&str>, protected: &[&str]) -> String {
     let mut pieces = vec![text.to_string()];
     let mut separators = Vec::new();
     for placeholder in protected {
@@ -203,34 +138,32 @@ fn apply_chain_in_segments(
     }
 
     let last = pieces.len().saturating_sub(1);
-    for op in ops {
-        for (index, piece) in pieces.iter_mut().enumerate() {
-            // `apply` trims its result, which is right for a whole text and wrong
-            // here: trimming every piece merged `کتاب <URL> خوب` into
-            // `کتاب <URL>خوب`, dropping the word break around each placeholder.
-            // Mask the trimmed core and put the piece's own edges back, so only the
-            // outermost edges of the text lose whitespace, as `apply` intends.
-            let core = piece.trim();
-            if core.is_empty() {
-                continue;
-            }
-            let masked = op.apply(core, mask);
-            if masked == core {
-                continue;
-            }
-            let trimmed_start = piece.trim_start();
-            let leading = &piece[..piece.len() - trimmed_start.len()];
-            let trailing = &piece[piece.len() - (core.len() - core.trim_end().len())..];
-            let mut next = String::with_capacity(masked.len() + leading.len() + trailing.len());
-            if index > 0 {
-                next.push_str(leading);
-            }
-            next.push_str(&masked);
-            if index < last {
-                next.push_str(trailing);
-            }
-            *piece = next;
+    for (index, piece) in pieces.iter_mut().enumerate() {
+        // `apply` trims its result, which is right for a whole text and wrong
+        // here: trimming every piece merged `کتاب <URL> خوب` into
+        // `کتاب <URL>خوب`, dropping the word break around each placeholder.
+        // Mask the trimmed core and put the piece's own edges back, so only the
+        // outermost edges of the text lose whitespace, as `apply` intends.
+        let core = piece.trim();
+        if core.is_empty() {
+            continue;
         }
+        let masked = op.apply(core, mask);
+        if masked == core {
+            continue;
+        }
+        let trimmed_start = piece.trim_start();
+        let leading = &piece[..piece.len() - trimmed_start.len()];
+        let trailing = &piece[piece.trim_end().len()..];
+        let mut next = String::with_capacity(masked.len() + leading.len() + trailing.len());
+        if index > 0 {
+            next.push_str(leading);
+        }
+        next.push_str(&masked);
+        if index < last {
+            next.push_str(trailing);
+        }
+        *piece = next;
     }
 
     let mut remaining = pieces.into_iter();
@@ -247,48 +180,24 @@ fn apply_chain_in_segments(
 
 /// Run `ops` in order, keeping each stage's output out of the next stage.
 ///
-/// The caller's `mask` is protected too: without that, stage one wrote `[MASK]`
-/// and stage two masked its letters, so `[MASK]` came back as `[MASK]MASK[MASK]`.
-/// Whitespace is not protected: swapping every space in the text for a stand-in
-/// made the text one long word, so the whole-word rules ran to the end of the line
-/// and `mask("x https://a.com y", ["url"], " ")` returned `"x "`.
+/// The caller's `mask` is protected too: otherwise stage one writes `[MASK]`
+/// and stage two masks its letters, giving `[MASK]MASK[MASK]`.
+/// Whitespace is not protected: swapping every space for a stand-in would make
+/// the text one long word, so the whole-word rules would run to the end of the
+/// line and `mask("x https://a.com y", ["url"], " ")` would return `"x "`.
+///
+/// The text is split again before every stage, so a `<URL>` written by stage one
+/// is out of reach of `html` in stage two.
 pub(crate) fn apply_chain(text: &str, ops: &[MaskOp], mask: Option<&str>) -> String {
-    if ops.is_empty() {
-        return text.to_string();
-    }
-    let mut owned = vec!["<URL>", "<EMAIL>"];
+    let mut protected = vec!["<URL>", "<EMAIL>"];
     if let Some(token) = mask {
-        if !token.trim().is_empty() {
-            owned.push(token);
+        if !token.trim().is_empty() && !protected.contains(&token) {
+            protected.push(token);
         }
     }
-    // The caller's mask can be its own placeholder only if it equals a protected
-    // one, which the shield path already treats as a single entry.
-    let mut protected: Vec<&str> = Vec::new();
-    for candidate in owned {
-        if !protected.contains(&candidate) {
-            protected.push(candidate);
-        }
-    }
-
-    let shields = build_shields(text, mask.unwrap_or(""), protected.len(), ops);
-    if shields.len() < protected.len() {
-        return apply_chain_in_segments(text, ops, mask, &protected);
-    }
-
     let mut current = text.to_string();
     for op in ops {
-        for (placeholder, shield) in protected.iter().zip(&shields) {
-            if current.contains(placeholder) {
-                current = current.replace(placeholder, shield);
-            }
-        }
-        current = op.apply(&current, mask);
-        for (placeholder, shield) in protected.iter().zip(&shields).rev() {
-            if current.contains(shield.as_str()) {
-                current = current.replace(shield.as_str(), placeholder);
-            }
-        }
+        current = apply_in_segments(&current, *op, mask, &protected);
     }
     current
 }
@@ -358,7 +267,7 @@ pub fn mask_emails(text: &str, mask: &str) -> String {
 
 pub(crate) fn email_spans(text: &str) -> Vec<(usize, usize)> {
     // Char-based: a Persian local part or an IDN domain is multi-byte, and
-    // indexing bytes by `start - 1` used to step back into the middle of one.
+    // indexing bytes by `start - 1` could step back into the middle of one.
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut spans = Vec::new();
     let mut i = 0;
@@ -440,8 +349,8 @@ pub fn mask_sigil(text: &str, sigil: char, mask: &str) -> String {
                 |ch| !ch.is_whitespace(),
             ) {
                 // Stop before the punctuation that ended the sentence, the way the
-                // `url` masker already does: `@user!` used to come back as `""`, losing
-                // the `!`, while `https://a.b!` kept it.
+                // `url` masker already does: `@user!` keeps its `!`, like
+                // `https://a.b!`.
                 let mut end = end;
                 while end > i + 1 && crate::word_tokenizer::URL_TRAILING.contains(&chars[end - 1]) {
                     end -= 1;
@@ -592,7 +501,7 @@ fn bounded_end(text: &str, start: usize, max: usize) -> usize {
 
 /// Whether the text between `<` and `>` is markup rather than prose.
 ///
-/// `"a<b و c>d"` used to lose `"<b و c>"` because any `>` closed a tag. Real
+/// `"a<b و c>d"` keeps `"<b و c>"`: a bare `>` does not make a tag. Real
 /// tags are ASCII markup; non-ASCII is allowed only inside a quoted attribute
 /// value, where scraped pages carry Persian. A tag also never spans a newline.
 fn looks_like_tag(content: &str) -> bool {
@@ -601,7 +510,7 @@ fn looks_like_tag(content: &str) -> bool {
     }
     // `<!-- ... -->`, `<!DOCTYPE ...>`, `<?xml ...?>` and `<!\[CDATA\[` are
     // markup with no prose reading. A bare `<!`/`<?` in front of Persian prose is
-    // not: `<!مهم>` used to be deleted as a tag.
+    // not, so `<!مهم>` is kept.
     if let Some(rest) = content.strip_prefix('!') {
         return rest.starts_with("--")
             || rest.starts_with("[CDATA[")
@@ -675,8 +584,8 @@ fn html_unescape(text: &str) -> String {
 
     while i < text.len() {
         if text.as_bytes()[i] == b'&' {
-            // Bound the `;` search: an unterminated `&` used to scan the whole
-            // rest of the text, making this quadratic in `&` count.
+            // Bound the `;` search: an unterminated `&` would otherwise scan the
+            // whole rest of the text, making this quadratic in `&` count.
             let window_end = bounded_end(text, i, MAX_ENTITY_LEN);
             if let Some(semi) = text[i..window_end].find(';').filter(|semi| *semi <= 32) {
                 if let Some(replacement) = decode_entity(&text[i + 1..i + semi]) {
@@ -737,9 +646,7 @@ fn decode_entity(entity: &str) -> Option<String> {
 /// them: the masker name always passed `false, false`. Two unreachable knobs
 /// are a contract nobody tests, so the function takes what it uses.
 pub fn mask_non_persian(text: &str, mask: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-
-    for ch in text.chars() {
+    mask_chars(text, mask, |ch| {
         let allowed = is_persian_letter(ch)
             // The same letters with an Arabic code point: `normalize` maps them,
             // so deleting them here shortened `كتاب` to `تاب` and `مصطفى` to `مصطف`.
@@ -751,14 +658,20 @@ pub fn mask_non_persian(text: &str, mask: &str) -> String {
             || ch.is_ascii_digit()
             || is_punctuation(ch)
             || ch.is_ascii_punctuation();
+        !allowed
+    })
+}
 
-        if allowed {
-            out.push(ch);
-        } else {
+/// Replace every character `hit` selects with `mask`.
+fn mask_chars(text: &str, mask: &str, hit: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if hit(ch) {
             out.push_str(mask);
+        } else {
+            out.push(ch);
         }
     }
-
     finish(text, out)
 }
 
@@ -834,15 +747,7 @@ fn replace_words(text: &str, matcher: &AhoCorasick, mask: &str) -> String {
 
 /// Replace each digit with `mask`.
 pub fn mask_digits(text: &str, mask: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if is_digit(ch) {
-            out.push_str(mask);
-        } else {
-            out.push(ch);
-        }
-    }
-    finish(text, out)
+    mask_chars(text, mask, is_digit)
 }
 
 /// Replace each diacritic with `mask`.
@@ -852,28 +757,14 @@ pub fn mask_diacritics(text: &str, mask: &str) -> String {
     // instead of leaving the word alone.
     let composed = crate::normalizer::compose_decomposed(text);
     let text = composed.as_deref().unwrap_or(text);
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if DIACRITICS.contains(ch) {
-            out.push_str(mask);
-        } else {
-            out.push(ch);
-        }
-    }
-    finish(text, out)
+    mask_chars(text, mask, |ch| DIACRITICS.contains(ch))
 }
 
 /// Replace Persian and ASCII punctuation with `mask`.
 pub fn mask_punctuation(text: &str, mask: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if is_punctuation(ch) || ch.is_ascii_punctuation() {
-            out.push_str(mask);
-        } else {
-            out.push(ch);
-        }
-    }
-    finish(text, out)
+    mask_chars(text, mask, |ch| {
+        is_punctuation(ch) || ch.is_ascii_punctuation()
+    })
 }
 
 #[cfg(test)]
@@ -913,8 +804,8 @@ mod tests {
 
     #[test]
     fn overlapping_emails_do_not_panic() {
-        // The backwards scan from the second `@` used to cross the first
-        // span's end, giving overlapping spans and a reversed byte range.
+        // The backwards scan from the second `@` must not cross the first
+        // span's end, or the spans overlap and the byte range reverses.
         assert_eq!(mask_emails("a@b.cc@d.ee", "<EMAIL>"), "<EMAIL>@d.ee");
         assert_eq!(mask_emails("x@y.com@z.org", "<EMAIL>"), "<EMAIL>@z.org");
         assert_eq!(mask_emails("a@b.cc", "<EMAIL>"), "<EMAIL>");
@@ -923,8 +814,8 @@ mod tests {
 
     #[test]
     fn emails_with_unicode_parts_and_idn_domains_are_masked() {
-        // Byte-based scanning treated the UTF-8 bytes of a Persian letter as
-        // separators, so the address came back untouched.
+        // Byte-based scanning would treat the UTF-8 bytes of a Persian letter as
+        // separators and leave the address untouched.
         assert_eq!(mask_emails("x کاربر@example.com", "<EMAIL>"), "x <EMAIL>");
         assert_eq!(mask_emails("x user@مثال.ایران", "<EMAIL>"), "x <EMAIL>");
         assert_eq!(mask_emails("x a@b.cc@d.ee", "<EMAIL>"), "x <EMAIL>@d.ee");
@@ -932,8 +823,8 @@ mod tests {
 
     #[test]
     fn masks_social_tokens() {
-        // The `!` used to be masked with the handle, so the sentence lost its
-        // punctuation; the `url` masker always kept it.
+        // The `!` is not masked with the handle, so the sentence keeps its
+        // punctuation, as with the `url` masker.
         assert_eq!(
             MaskOp::Mention.apply("سلام @user! چطوری؟", None),
             "سلام  ! چطوری؟"
@@ -974,8 +865,8 @@ mod tests {
 
     #[test]
     fn html_ignores_prose_between_angle_brackets() {
-        // Any `>` used to close a tag, so the Persian words between `<` and `>`
-        // were deleted: this came back as "اگر ad باشد".
+        // Guards against any `>` closing a tag, which would delete the Persian
+        // words between `<` and `>` and give "اگر ad باشد".
         assert_eq!(mask_html("اگر a<b و c>d باشد", ""), "اگر a<b و c>d باشد");
         // Real markup still goes: an ASCII tag, one with Persian inside a quoted
         // attribute value, and a comment.
@@ -984,8 +875,8 @@ mod tests {
         assert_eq!(mask_html("<!-- یادداشت -->متن", ""), "متن");
         // A tag never spans a newline.
         assert_eq!(mask_html("a<b\nc>d", ""), "a<b\nc>d");
-        // `<!`/`<?` before Persian prose is not markup: `<!مهم>` used to be
-        // deleted as if it were a comment or a processing instruction.
+        // `<!`/`<?` before Persian prose is not markup: `<!مهم>` is not a
+        // comment or a processing instruction.
         assert_eq!(mask_html("این <!مهم> است", ""), "این <!مهم> است");
         assert_eq!(mask_html("این <?مهم> است", ""), "این <?مهم> است");
         // The real declarations and comments still go.
@@ -997,7 +888,7 @@ mod tests {
     #[test]
     fn chain_keeps_placeholders() {
         let text = "به https://a.b برو";
-        // Each later masker used to treat `<URL>` as ordinary text.
+        // Without protection, each later masker would treat `<URL>` as ordinary text.
         for later in [
             MaskOp::Html,
             MaskOp::NonPersian,
@@ -1037,8 +928,8 @@ mod tests {
 
     #[test]
     fn a_byte_cap_inside_a_character_is_not_a_panic() {
-        // The window end is a byte offset; it used to land inside a character and
-        // panic the slice, which every default `mask()` call could reach.
+        // The window end is a byte offset; it must not land inside a character,
+        // or the slice panics.
         let entity = format!("&ab{}", "ب".repeat(20));
         assert_eq!(mask_html(&entity, "[MASK]"), entity);
         let tag = format!("<a{}z{}>", "ب".repeat(510), "ب".repeat(10));
@@ -1108,9 +999,9 @@ mod tests {
 
     #[test]
     fn a_word_ends_at_a_non_persian_letter_or_digit() {
-        // The masker's predicate only looked for Persian letters, so `استx` was
-        // the stopword `است` and `و2` was `و`, while `utilities` disagreed. One
-        // predicate for the crate: ASCII alphanumerics are word characters.
+        // A predicate that only looks for Persian letters would treat `استx` as
+        // the stopword `است` and `و2` as `و`. One predicate for the crate: ASCII
+        // alphanumerics are word characters.
         assert_eq!(mask_stopwords("استx", ""), "استx");
         assert_eq!(mask_stopwords("xاست", ""), "xاست");
         assert_eq!(mask_stopwords("است2", ""), "است2");
@@ -1218,8 +1109,8 @@ mod tests {
     fn unterminated_entities_and_tags_stay_linear() {
         use std::time::Instant;
 
-        // Both searches used to scan to the end of the text per `&` or `<`,
-        // so 160k characters took 0.6s and every doubling quadrupled the time.
+        // Unbounded searches would scan to the end of the text per `&` or `<`,
+        // quadrupling the time with every doubling.
         // Compare 20k against 160k: linear is 8x, quadratic would be 64x.
         let time = |n: usize, ch: &str| {
             let text = ch.repeat(n);
@@ -1241,8 +1132,8 @@ mod tests {
 
     #[test]
     fn a_chain_leaves_text_its_placeholders_cannot_collide_with() {
-        // The shields used to be the fixed pairs `ژژ`/`چچ`, which real words
-        // contain, so masking invented a URL or an email out of the text.
+        // Fixed shield pairs such as `ژژ`/`چچ` would collide with real words and
+        // invent a URL or an email out of the text.
         let ops = [MaskOp::Url, MaskOp::Email];
         for text in ["سلام ژژ دنیا", "چچ", "غژژ", "فژژ", "چچار"] {
             assert_eq!(apply_chain(text, &ops, None), text, "{text:?} was altered");
@@ -1254,8 +1145,8 @@ mod tests {
 
     #[test]
     fn a_chain_keeps_the_callers_mask_token() {
-        // Stage one wrote `[MASK]` and the next stage masked its letters, so the
-        // token came back as `[MASK]MASK[MASK]`.
+        // Without protection, the next stage would mask the letters of `[MASK]`
+        // and give `[MASK]MASK[MASK]`.
         for token in ["[MASK]", "<X>", "URL", "**", "ژژ"] {
             let out = apply_chain(
                 "info@a.co",
@@ -1268,12 +1159,9 @@ mod tests {
 
     #[test]
     fn a_chain_never_fabricates_a_placeholder_when_every_letter_is_taken() {
-        // Three releases in a row a masker turned real text into a `<URL>` the
-        // input never had, because the stand-in was made of characters the text
-        // already contained and a masker could glue two of them into one.
-        // `build_shields` now returns only single characters and `apply_chain`
-        // falls back to masking each segment, so no masker ever sees across a
-        // placeholder.
+        // A stand-in made of characters the text already contains could be glued
+        // into a `<URL>` the input never had. `apply_chain` masks the segments
+        // between placeholders, so no masker ever sees one.
         let mut crowded = String::from(crate::normalize_ops::PERSIAN_LETTERS);
         crowded.push_str("يكىة  ");
         let ops = [MaskOp::Digits];
@@ -1331,25 +1219,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_letters_an_op_can_write_are_excluded_from_the_stand_ins() {
-        // The exclusion has to actually name the letters `html` and `diacritics`
-        // can produce, or finding 1 comes back.
-        assert_eq!(characters_an_op_can_write("&#1575;", &[MaskOp::Html]), "ا");
-        assert_eq!(characters_an_op_can_write("&#1585;", &[MaskOp::Html]), "ر");
-        assert_eq!(
-            characters_an_op_can_write("ا\u{0653}", &[MaskOp::Diacritics]),
-            "آ"
-        );
-        // ...but it must stay cheap on text those ops cannot touch at all.
-        assert!(characters_an_op_can_write("متن ساده", &[MaskOp::Html]).is_empty());
-        assert!(characters_an_op_can_write("متن ساده", &[MaskOp::Punctuation]).is_empty());
+    fn a_placeholder_written_by_one_stage_survives_the_next() {
+        // Splitting at the placeholders only once, before any stage runs, would
+        // leave a `<URL>` written by `url` inside a piece for `html` to delete as
+        // a tag. Texts holding every Persian letter are the hard case.
+        let every_letter =
+            "ا ر ن د ی ه م ت ب س و ک ش ز ف گ ل ع ق خ ج پ چ ح ط ص ض غ ظ ذ ث ژ آ ء ؤ أ ئ ۀ ي ك ى ة";
+        for text in [
+            "سلام https://a.com پایان".to_string(),
+            format!("{every_letter} https://a.com پایان"),
+        ] {
+            let out = apply_chain(&text, &[MaskOp::Url, MaskOp::Html], None);
+            assert!(out.contains(" <URL> پایان"), "{out:?}");
+        }
     }
 
     #[test]
-    fn excluding_written_letters_does_not_starve_the_stand_in_pool() {
-        // The fix narrows the pool by the letters an entity can spell. A text
-        // holding 37 of the 42 candidates still leaves 2 free, which is exactly
-        // what `<URL>` and `<EMAIL>` need, so the shield path still runs.
+    fn decoded_entities_never_become_placeholders() {
+        // A decoded `&#1575;` must stay a letter and never become a `<URL>`.
         const CANDIDATES: &str = "ارندهمتبسوکشزفگلعقخجپچحطصضغظذثژآءؤأئۀيكىة";
         let crowded: String = CANDIDATES
             .chars()
@@ -1365,11 +1252,10 @@ mod tests {
     }
 
     #[test]
-    fn the_segment_fallback_keeps_the_space_around_a_placeholder() {
-        // Every shield character is taken, so the chain falls back to masking each
-        // segment on its own. Each piece was trimmed separately, so the word break
-        // on either side of a placeholder vanished: `کتاب <URL> خوب` came back as
-        // `کتاب <URL>خوب`. Only the text's own outer edges may lose whitespace.
+    fn masking_keeps_the_space_around_a_placeholder() {
+        // The chain masks each segment on its own. Trimming every piece would merge
+        // `کتاب <URL> خوب` into `کتاب <URL>خوب`, so only the text's own outer
+        // edges may lose whitespace.
         let crowded: String = "اآءؤأئۀيرندهمتبسوکشزفگلعقخجپچحطصضغظذثژيكىة"
             .chars()
             .collect();
@@ -1383,6 +1269,10 @@ mod tests {
             out.contains("کتاب <URL>"),
             "the space before a placeholder was dropped: {out:?}"
         );
+        // A piece that a masker does change keeps its trailing space too.
+        let changed = format!("{crowded} کتاب abc <URL> خوب");
+        let out = apply_chain(&changed, &[MaskOp::NonPersian], Some(""));
+        assert!(out.contains(" <URL> خوب"), "{out:?}");
         // A piece that no op changes keeps its own spacing untouched.
         let plain = format!("{crowded} یک دو");
         let untouched = apply_chain(&plain, &[MaskOp::Html], None);
@@ -1391,9 +1281,9 @@ mod tests {
 
     #[test]
     fn digits_masks_every_digit_width_the_normalizer_knows() {
-        // The masker used to check only ASCII, Persian and Arabic-Indic digits, so
-        // circled, superscript, double-struck and fullwidth digits passed through
-        // unmasked while `normalize` mapped them: a leak on the redaction path.
+        // Checking only ASCII, Persian and Arabic-Indic digits would let circled,
+        // superscript, double-struck and fullwidth digits through unmasked while
+        // `normalize` maps them: a leak on the redaction path.
         // Everything here is a digit to `is_digit`, so every one gets masked.
         for sample in ["②②②", "²³", "𝟚𝟛", "𝟑𝟛", "１２３", "₂", "١٢٣", "۱۲۳", "123"]
         {
@@ -1417,9 +1307,8 @@ mod tests {
     }
 
     #[test]
-    fn the_segment_fallback_stays_linear() {
-        // Every shield character is present, so the chain masks each segment
-        // instead. That path must not rescan the text per placeholder.
+    fn masking_around_placeholders_stays_linear() {
+        // The chain masks each segment between placeholders. That path must not rescan the text per placeholder.
         use std::time::Instant;
 
         let ops = [MaskOp::Url, MaskOp::Email];

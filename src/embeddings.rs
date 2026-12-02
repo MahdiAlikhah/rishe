@@ -342,7 +342,7 @@ impl Embeddings {
             return Err(error);
         }
         std::fs::rename(&temporary, path).map_err(|error| {
-            // A failed rename used to leave the `.part` behind for good.
+            // A failed rename must not leave the `.part` behind.
             let _ = std::fs::remove_file(&temporary);
             error.to_string()
         })
@@ -537,8 +537,8 @@ impl Embeddings {
         }
 
         // The header promises `vocab * dim` values. Without this cross-check a
-        // shrunken count decoded only part of the payload and left the rest as
-        // trailing bytes, so a corrupt file loaded as a smaller model instead of
+        // shrunken count decodes only part of the payload and leaves the rest as
+        // trailing bytes, so a corrupt file loads as a smaller model instead of
         // being refused.
         let expected_len = HEADER_LEN as u64 + vocabulary_len + (count as u64) * width as u64;
         if file_len != expected_len {
@@ -630,7 +630,7 @@ impl Embeddings {
             return Some(0.0);
         }
         // The same scorer `most_similar` uses, so the two surfaces agree on one
-        // pair; before this they differed by up to 2x on the same vectors.
+        // pair.
         Some(self.score(first_index, second_index))
     }
 
@@ -904,8 +904,8 @@ mod tests {
 
     #[test]
     fn a_huge_sentence_vector_is_not_nan() {
-        // The sentence ratio summed in `f32`, so `1e20` squared overflowed to
-        // infinity and the result was `NaN` while `similarity` said 1.0.
+        // Summing the sentence ratio in `f32` overflows `1e20` squared to
+        // infinity and gives `NaN` while `similarity` says 1.0.
         let path = scratch("embeddings_sentence_huge.vec");
         std::fs::write(&path, "2 3\nبزرگ 1e20 0 0\nکوچک 0 1 0\n").unwrap();
         let embeddings = Embeddings::load(&path).unwrap();
@@ -1119,8 +1119,8 @@ mod tests {
 
     #[test]
     fn similarity_agrees_with_most_similar_on_the_same_pair() {
-        // `most_similar` scored with the vectorized f32 dot product and
-        // `similarity` with an f64 loop, so one pair had two answers.
+        // Guards against `most_similar` and `similarity` using different scorers
+        // (f32 dot product vs f64 loop), which gives one pair two answers.
         let path = scratch("embeddings_one_score.vec");
         std::fs::write(&path, TINY).unwrap();
         let embeddings = Embeddings::load(&path).unwrap();
@@ -1262,8 +1262,8 @@ mod tests {
 
     #[test]
     fn concurrent_saves_never_leave_a_broken_file() {
-        // Both saves wrote one fixed `.part` name, so one truncated and
-        // interleaved the other's bytes before the rename published them.
+        // Without a unique `.part` name per save, one save truncates and
+        // interleaves the other's bytes before the rename publishes them.
         let text = scratch("embeddings_concurrent.vec");
         std::fs::write(&text, TINY).unwrap();
         let target = scratch("embeddings_concurrent.rvec");

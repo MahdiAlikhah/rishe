@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::sync::OnceLock;
+
+use crate::conjugation::{PAST_ENDINGS, PRESENT_ENDINGS};
 
 use crate::maskers::{email_spans, emoji_end};
 use crate::morphology::{MorphologyEngine, NON_PARTICIPLE_NOUNS, PARTICIPLE_NOUNS};
@@ -110,7 +113,7 @@ pub(crate) fn url_end(text: &str, start: usize) -> Option<usize> {
     let rest = &text[start..];
     // Case-insensitively: `HTTPS://a.com` and `WWW.A.COM` are links a user wrote,
     // and the masker is a privacy tool, so leaving a capitalised one in the text
-    // was a leak rather than a style choice. `get` also refuses a window that is
+    // would be a leak rather than a style choice. `get` also refuses a window that is
     // not a char boundary, so the slice cannot panic mid-character.
     let prefix_len = URL_PREFIXES
         .iter()
@@ -164,7 +167,7 @@ fn replace_links(text: &str) -> String {
 
 /// End of the `sigil` token starting at `i`, or `None` when the sigil is part of
 /// a word or has no body. The maskers and the tokenizer share this scan and pass
-/// their own boundary rules, so `@name` and `#tag` cannot drift apart again.
+/// their own boundary rules, so `@name` and `#tag` cannot drift apart.
 pub(crate) fn sigil_end(
     chars: &[char],
     i: usize,
@@ -230,16 +233,16 @@ pub(crate) fn replace_numbers(text: &str) -> String {
     let mut i = 0;
 
     while i < chars.len() {
-        if is_digit(chars[i]) {
+        if is_plain_digit(chars[i]) {
             let start = i;
             let mut end = i;
             let mut decimal = false;
             while end < chars.len() {
-                if is_digit(chars[end]) {
+                if is_plain_digit(chars[end]) {
                     end += 1;
                 } else if is_number_separator(chars[end])
                     && end + 1 < chars.len()
-                    && is_digit(chars[end + 1])
+                    && is_plain_digit(chars[end + 1])
                 {
                     // Only a decimal point makes this a fraction; a thousands
                     // separator keeps it an integer, so `۱٬۰۰۰` is NUM4.
@@ -255,7 +258,10 @@ pub(crate) fn replace_numbers(text: &str) -> String {
                 if decimal {
                     out.push_str(" NUMF ");
                 } else {
-                    let digits = chars[start..end].iter().filter(|ch| is_digit(**ch)).count();
+                    let digits = chars[start..end]
+                        .iter()
+                        .filter(|ch| is_plain_digit(**ch))
+                        .count();
                     out.push_str(&format!(" NUM{digits} "));
                 }
                 i = end;
@@ -268,7 +274,9 @@ pub(crate) fn replace_numbers(text: &str) -> String {
     out
 }
 
-fn is_digit(ch: char) -> bool {
+/// ASCII, Persian and Arabic-Indic digits; `normalize_ops::is_digit` also
+/// takes superscript, circled and full-width forms.
+pub(crate) fn is_plain_digit(ch: char) -> bool {
     ch.is_ascii_digit()
         || ('\u{06F0}'..='\u{06F9}').contains(&ch)
         || ('\u{0660}'..='\u{0669}').contains(&ch)
@@ -310,137 +318,46 @@ fn join_abbreviations(tokens: Vec<String>) -> Vec<String> {
     out
 }
 
-const BEFORE_VERBS: &[&str] = &[
-    "خواهم",
-    "خواهی",
-    "خواهد",
-    "خواهیم",
-    "خواهید",
-    "خواهند",
-    "نخواهم",
-    "نخواهی",
-    "نخواهد",
-    "نخواهیم",
-    "نخواهید",
-    "نخواهند",
-];
+/// A future auxiliary, `(ن)خواه` + a present ending: `خواهم`, `نخواهند`.
+fn is_before_verb(word: &str) -> bool {
+    let word = word.strip_prefix('ن').unwrap_or(word);
+    word.strip_prefix("خواه")
+        .is_some_and(|ending| PRESENT_ENDINGS.contains(&ending))
+}
 
-const AFTER_VERBS: &[&str] = &[
-    "ام",
-    "ای",
-    "است",
-    "ایم",
-    "اید",
-    "اند",
-    "بودم",
-    "بودی",
-    "بود",
-    "بودیم",
-    "بودید",
-    "بودند",
-    "باشم",
-    "باشی",
-    "باشد",
-    "باشیم",
-    "باشید",
-    "باشند",
-    "شده_ام",
-    "شده_ای",
-    "شده_است",
-    "شده_ایم",
-    "شده_اید",
-    "شده_اند",
-    "شده_بودم",
-    "شده_بودی",
-    "شده_بود",
-    "شده_بودیم",
-    "شده_بودید",
-    "شده_بودند",
-    "شده_باشم",
-    "شده_باشی",
-    "شده_باشد",
-    "شده_باشیم",
-    "شده_باشید",
-    "شده_باشند",
-    "نشده_ام",
-    "نشده_ای",
-    "نشده_است",
-    "نشده_ایم",
-    "نشده_اید",
-    "نشده_اند",
-    "نشده_بودم",
-    "نشده_بودی",
-    "نشده_بود",
-    "نشده_بودیم",
-    "نشده_بودید",
-    "نشده_بودند",
-    "نشده_باشم",
-    "نشده_باشی",
-    "نشده_باشد",
-    "نشده_باشیم",
-    "نشده_باشید",
-    "نشده_باشند",
-    "شوم",
-    "شوی",
-    "شود",
-    "شویم",
-    "شوید",
-    "شوند",
-    "شدم",
-    "شدی",
-    "شد",
-    "شدیم",
-    "شدید",
-    "شدند",
-    "نشوم",
-    "نشوی",
-    "نشود",
-    "نشویم",
-    "نشوید",
-    "نشوند",
-    "نشدم",
-    "نشدی",
-    "نشد",
-    "نشدیم",
-    "نشدید",
-    "نشدند",
-    "می‌شوم",
-    "می‌شوی",
-    "می‌شود",
-    "می‌شویم",
-    "می‌شوید",
-    "می‌شوند",
-    "می‌شدم",
-    "می‌شدی",
-    "می‌شد",
-    "می‌شدیم",
-    "می‌شدید",
-    "می‌شدند",
-    "نمی‌شوم",
-    "نمی‌شوی",
-    "نمی‌شود",
-    "نمی‌شویم",
-    "نمی‌شوید",
-    "نمی‌شوند",
-    "نمی‌شدم",
-    "نمی‌شدی",
-    "نمی‌شد",
-    "نمی‌شدیم",
-    "نمی‌شدید",
-    "نمی‌شدند",
-    "خواهم_شد",
-    "خواهی_شد",
-    "خواهد_شد",
-    "خواهیم_شد",
-    "خواهید_شد",
-    "خواهند_شد",
-    "نخواهم_شد",
-    "نخواهی_شد",
-    "نخواهد_شد",
-    "نخواهیم_شد",
-    "نخواهید_شد",
-    "نخواهند_شد",
-];
+/// Every auxiliary that may follow a participle: the copula, `بود`/`باش`, and
+/// the `شدن` passive in each tense, positive and negative.
+fn after_verbs() -> &'static HashSet<String> {
+    static SET: OnceLock<HashSet<String>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let with = |stem: String, endings: [&'static str; 6]| {
+            endings
+                .into_iter()
+                .map(move |ending| format!("{stem}{ending}"))
+        };
+        let auxiliaries: Vec<String> = ["ام", "ای", "است", "ایم", "اید", "اند"]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(with("بود".into(), PAST_ENDINGS))
+            .chain(with("باش".into(), PRESENT_ENDINGS))
+            .collect();
+        let mut set = HashSet::new();
+        for negative in ["", "ن"] {
+            for auxiliary in &auxiliaries {
+                set.insert(format!("{negative}شده_{auxiliary}"));
+            }
+            for imperfective in ["", "می\u{200C}"] {
+                set.extend(with(format!("{negative}{imperfective}شو"), PRESENT_ENDINGS));
+                set.extend(with(format!("{negative}{imperfective}شد"), PAST_ENDINGS));
+            }
+            set.extend(
+                with(format!("{negative}خواه"), PRESENT_ENDINGS).map(|future| future + "_شد"),
+            );
+        }
+        set.extend(auxiliaries);
+        set
+    })
+}
 
 fn join_verb_parts(tokens: Vec<String>, morph: &MorphologyEngine) -> Vec<String> {
     if tokens.len() <= 1 {
@@ -449,11 +366,11 @@ fn join_verb_parts(tokens: Vec<String>, morph: &MorphologyEngine) -> Vec<String>
     let mut result: Vec<String> = Vec::with_capacity(tokens.len());
     for token in tokens.into_iter().rev() {
         let join = !result.is_empty()
-            && ((BEFORE_VERBS.contains(&token.as_str())
+            && ((is_before_verb(&token)
                 && result.last().is_some_and(|last| is_verb_after(last, morph)))
                 || (result
                     .last()
-                    .is_some_and(|last| AFTER_VERBS.contains(&last.as_str()))
+                    .is_some_and(|last| after_verbs().contains(last.as_str()))
                     && is_participle(&token, morph)));
         if join {
             let last = result.last_mut().unwrap();
@@ -500,6 +417,20 @@ fn is_participle(token: &str, morph: &MorphologyEngine) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verb_tables_cover_every_tense_and_nothing_else() {
+        // 6 copula + 6 بود + 6 باش, then per polarity: 18 `شده_` + 24 شو/شد with
+        // and without می + 6 future passives.
+        assert_eq!(after_verbs().len(), 18 + 2 * (18 + 24 + 6));
+        for word in ["است", "نشده_باشند", "نمی\u{200C}شدند", "شد", "نخواهد_شد"]
+        {
+            assert!(after_verbs().contains(word), "{word}");
+        }
+        assert!(!after_verbs().contains("شده"));
+        assert!(is_before_verb("خواهم") && is_before_verb("نخواهند"));
+        assert!(!is_before_verb("خواه") && !is_before_verb("نخواست"));
+    }
 
     fn options() -> WordTokenizerOptions {
         WordTokenizerOptions::default()

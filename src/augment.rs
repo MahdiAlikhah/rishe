@@ -259,7 +259,7 @@ fn keyboard_neighbors() -> &'static HashMap<char, Vec<char>> {
 
 fn shifted_char(ch: char) -> Option<char> {
     // Persian digits shift to the symbol on the same key, like the ASCII digit
-    // does; they had no entry at all and so were never shifted.
+    // does.
     let ch = PERSIAN_DIGIT_ROW
         .chars()
         .position(|digit| digit == ch)
@@ -300,9 +300,9 @@ fn ocr_confusions(ch: char) -> Option<&'static [char]> {
         'ه' => &['ة'],
         'ی' => &['ئ'],
         'ئ' => &['ی'],
-        // Persian digits were confused with the letters they resemble, which
-        // contradicts the documented "only Persian letters are replaced" and
-        // turned `۱۰` into `ل۰` or `۱.`. Digits are left alone.
+        // Persian digits are left alone: confusing them with look-alike letters
+        // would contradict "only Persian letters are replaced" and turn `۱۰` into
+        // `ل۰` or `۱.`.
         _ => return None,
     })
 }
@@ -425,7 +425,7 @@ mod tests {
             repeat_prob: 0.0,
             seed: Some(5),
         };
-        // The doc says only Persian letters are confused; `۱۰` used to become
+        // Only Persian letters are confused; guards against `۱۰` becoming
         // `ل۰` or `۱.`.
         assert_eq!(ocr_noise("۱۰ ۲۰", options), "۱۰ ۲۰");
         let output = ocr_noise("بپ", options);

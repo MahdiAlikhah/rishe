@@ -1,10 +1,9 @@
 # Command line
 
 The `rishe` command ships with the Python package (`pip install rishe`) and as a
-Rust binary (`cargo install rishe`). Both accept text as an argument or read it
-from stdin when the argument is omitted. The Hub and JSON-lines server commands
-are available in both binaries; `rishe convert`, which rewrites embedding files,
-ships with the Rust binary.
+Rust binary (`cargo install rishe`). Both run the same Rust code, so every
+command, option and exit status is identical. Text comes from an argument or,
+when the argument is omitted, from stdin.
 
 ```bash
 rishe normalize "مي كنم"                 # می‌کنم

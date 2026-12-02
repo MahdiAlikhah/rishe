@@ -9,6 +9,47 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-02
+
+### Changed
+
+- **Copula lemmas follow UD and Hazm.** `است` lemmatizes to `است`, and every person of `هست` and `نیست` (`هستم`, `نیستند`, …) to `هست`. They were `بود`. Code that expects `بود` for these forms has to change.
+- **The Python CLI and `rishe.hub` run the Rust code.** `python -m rishe` and the `rishe` console script call the same command line as the Rust binary, and every `rishe.hub` function calls the Rust hub, so the two can no longer disagree about flags, exit statuses or the cache. The public `rishe.hub` names are unchanged; `hub.info` returns a dict with `name`, `kind`, `path`, `bytes` and `partial`. The private `rishe._hub_registry` module and its generator are gone.
+- `ProcessedDoc.formal_text` is the normalized text with colloquial words respelled formally, including when `formalize` is off; it was the tokens rejoined, which lost the text's own spacing.
+- Masking runs each masker on the text between the `<URL>`/`<EMAIL>`/mask-token placeholders instead of swapping the placeholders for stand-in letters. A placeholder is now a word boundary for the maskers after it.
+- `data/nouns.tsv` writes a row whose lemma is the word itself as `word<TAB>flags`; only rows with a different lemma carry the lemma column. The file went from 5.1 MB to 2.8 MB.
+
+### Fixed
+
+- **Lemma accuracy is back above its 1.0.0 level.** Since 1.0.4 the lemmatizer had lost about 1.9 points of UD accuracy without any test noticing. UD lemma accuracy is now 0.9266 (Seraji) and 0.9362 (PerDT), up from 0.9029 and 0.9122 in 1.0.15. Causes:
+  - 93 broken plurals (`کتب` → `کتاب`, `قوانین` → `قانون`) had become identity rows in `nouns.tsv`; they are restored.
+  - A word that is both a whole verb stem and a present stem plus a person ending took the rare reading: `می‌کند` became `کند` (to dig) instead of `کرد`, and `ببرید`, `باشید`, `می‌مانید` and `نشوی` went wrong the same way. The verb whose infinitive is more frequent now wins.
+  - A perfect ending (`ه‌ای`, `ه‌اند`, …) was accepted after a present stem, so `رسانه‌ای` became `رساند` and `اندیشه‌ای` became `اندیشید`. It now needs a past stem.
+- A long run of stacked preverbs (`دردردر…`) overflowed the stack in `normalize`; the preverb depth is capped at three.
+- `conjugate` produced `بییستم` for `ایستادن`; a stem that starts with `ای` already carries the glide.
+- Present stems for `دوخت`, `زیست`, `فرهیخت`, `فروخت`, `کشید`, `گذاشت` and `کند` were picked wrong.
+- `data/nouns.tsv` listed 190 spaceless plurals (`کتابها`) as base nouns, so they never reduced to the singular.
+- The informal tables rewrote real formal words (`شست` → `نشست`, `آنرا`, `بازم`, `کا`, …) and held misspelled targets (`ایشالا` → `انشاالله`, `چکار` → `چیکار`); those rows are removed or corrected.
+- `normalize` turned `,` and `?` inside code and URLs (`f(a,b)`, `?q=1`) into Persian punctuation.
+- Masking with `url` then `html` deleted the `<URL>` when the text contained every Persian letter. Masking a piece between placeholders also dropped the space after it.
+- `…` (U+2026) did not end a sentence, while `...` did.
+- `hub pull` accepted a body of any size; downloads are capped at 8 GiB and manifests at 1 MiB, and a `Content-Length` over the cap is refused before the download starts.
+- A panic while handling one `serve` request killed the server; that request now gets `{"ok": false, "error": "internal error while handling the request"}` and the server keeps going.
+- The `.pyi` stub gave `ModelPack` no `task` argument and documented the wrong exceptions.
+
+### Tests
+
+- `scripts/accuracy.py --check` runs in CI. It scores token F1, lemma accuracy and sentence-boundary F1 on the UD Seraji and PerDT test sets (pinned to UD 2.16 and checked by digest) and fails if any score drops below its recorded floor.
+- `tests/lexicons.rs` checks every row of the bundled lexicons: format, unique keys, noun lemmas that are nouns, the broken-plural rows, and informal verbs that map onto formal verbs without being formal verbs themselves.
+- A test compares the `.pyi` stub's signatures with the compiled extension.
+- Tests for the `serve` panic guard, the homograph verbs, the copula and the generated auxiliary-verb tables.
+- The Python CLI tests now run the console script as a subprocess; the Python hub tests are gone, since the Rust hub tests cover the same code.
+
+### Internal
+
+- The CLI's flag parsing, the two manifest loaders, the masker character loops, the duplicated digit checks, `depparse`'s input tensors and `verb_roots`' stem search share one implementation each. The 126 hand-written auxiliary-verb forms are generated from prefixes and endings. Dead branches in the token splitter, `textrank` and the verb-suffix table are gone.
+- Source comments describe what the code does; the history they used to narrate lives here and in the commits.
+
 ## [1.0.15] - 2026-11-30
 
 ### Fixed
@@ -1614,7 +1655,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...v1.1.0
 [1.0.15]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.13...v1.0.14
 [1.0.13]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.12...v1.0.13

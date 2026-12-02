@@ -141,10 +141,15 @@ fn compile_tsv_to_fst(
 
         let parts: Vec<&str> = line.split('\t').map(|s| s.trim()).collect();
         let key = parts[0];
-        let lemma = parts.get(1).copied().unwrap_or(key);
+        // `nouns.tsv` writes an identity row as `key<TAB>flags`; only a row whose
+        // lemma differs (`کتب` -> `کتاب`) carries the lemma column.
+        let (lemma, flags) = if use_identity_sentinel && parts.len() == 2 {
+            (key, parts.get(1))
+        } else {
+            (parts.get(1).copied().unwrap_or(key), parts.get(2))
+        };
         let pos_flags: u8 =
-            parts
-                .get(2)
+            flags
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(if use_identity_sentinel {
                     1
@@ -159,24 +164,23 @@ fn compile_tsv_to_fst(
         // A key with whitespace can never come back from the tokenizer, so it is
         // dead weight in the FST. The check is here rather than only in the
         // generator because a hand-edited TSV would otherwise slip through
-        // (`آهنج یا آهاز` became `آخت`'s present stem this way).
+        // (e.g. a present stem like `آهنج یا آهاز`).
         assert!(
             !key.chars().any(char::is_whitespace),
             "{}: key {key:?} contains whitespace and can never be a token",
             tsv_path.display()
         );
         // A ZWNJ at either edge is stripped by normalization, so such a key is
-        // unreachable too: `آسوده‌` never matched and `آسوده` was already in the
-        // file. Seven such duplicate rows shipped that way.
+        // unreachable too: `آسوده‌` would never match, and `آسوده` is already in the
+        // file.
         assert!(
             !key.starts_with('\u{200C}') && !key.ends_with('\u{200C}'),
             "{}: key {key:?} has an edge ZWNJ and can never be a token",
             tsv_path.display()
         );
         // A key must be Persian letters and ZWNJ only. `مشبهñبه` (a Latin ñ) and
-        // `گله‌دار8602` (digits glued on by a bad merge) both shipped and both
-        // tokenize to themselves, so they could only ever match that exact
-        // junk spelling — the clean forms were already in the file.
+        // `گله‌دار8602` (digits glued on by a bad merge) tokenize to themselves,
+        // so they could only ever match that exact junk spelling.
         assert!(
             key.chars()
                 .all(|ch| ch == '\u{200C}' || ('\u{0600}'..='\u{06FF}').contains(&ch)),

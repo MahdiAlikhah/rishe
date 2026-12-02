@@ -150,11 +150,14 @@ class Dependency:
 
 class ModelPack:
     """A task pack loaded from a directory: tokenizer, labels and ONNX model."""
-    def __init__(self, path: PathVariable) -> None:
+    def __init__(self, path: PathVariable, task: Optional[str] = None) -> None:
         """Load a pack directory holding labels.json, tokenizer.json and model.onnx.
 
-        Raises ValueError when the directory or one of its files is missing or
-        invalid.
+        task picks one head of a multi-task pack (such as "pos", "ner" or
+        "ezafe"); a single-task pack needs none.
+
+        Raises FileNotFoundError when the directory is missing, and ValueError
+        when one of its files is missing or invalid.
         """
         ...
     def tags(self, text: str) -> List[TaggedToken]:
@@ -297,7 +300,7 @@ class ProcessedDoc:
         ...
     @property
     def formal_text(self) -> str:
-        """Tokens rejoined with formal spacing."""
+        """Normalized text with colloquial words respelled formally."""
         ...
     @property
     def sentences(self) -> List[str]:
@@ -548,3 +551,21 @@ class Pipeline:
     def stopwords(self) -> List[str]:
         """Return every stopword."""
         ...
+
+# Private: the Rust hub and command line behind `rishe.hub` and `rishe.cli`.
+def _hub_registry() -> Tuple[
+    List[Tuple[str, str, str, str, int]],
+    List[Tuple[str, str]],
+    List[Tuple[str, str]],
+    List[str],
+]: ...
+def _hub_cache_dir() -> str: ...
+def _hub_pull(
+    name: str, sha256: Optional[str] = None, filename: Optional[str] = None, force: bool = False
+) -> str: ...
+def _hub_cached(name: str) -> Optional[str]: ...
+def _hub_info(name: str) -> Optional[Tuple[str, str, int, bool]]: ...
+def _hub_remove(name: str) -> bool: ...
+def _hub_unlock(name: str) -> bool: ...
+def _hub_verify(name: str) -> bool: ...
+def _run_cli(args: List[str]) -> int: ...

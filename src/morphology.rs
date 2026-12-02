@@ -11,10 +11,27 @@ const OFFSET_MASK: u64 = 0x007F_FFFF_FF00_0000;
 const LEN_MASK: u64 = 0x0000_0000_00FF_FFFF;
 pub(crate) const ZWNJ: &str = "\u{200C}";
 
-/// Copula spellings the noun lexicon also lists as identity rows, which used to
-/// shadow the verb table: `است`/`نیست` stayed bare while the persons spelled
-/// without them (`هستم`, `هستید`) reduced to `بود`.
-const COPULA_FORMS: &[&str] = &["است", "نیست", "هست"];
+/// Lemma of a copula form, following UD and Hazm: `است` is its own lemma and
+/// every person of `هست` and `نیست` is `هست`. Mapping them to `بود` cost 1.3
+/// points of UD lemma accuracy. `هستی` is left out: it is mostly the noun
+/// "existence".
+fn copula_lemma(token: &str) -> Option<&'static str> {
+    if token == "است" {
+        return Some("است");
+    }
+    let ending = token
+        .strip_prefix("هست")
+        .or_else(|| token.strip_prefix("نیست"))?;
+    ["", "م", "یم", "ید", "ند"]
+        .contains(&ending)
+        .then_some("هست")
+}
+
+/// How often the infinitive of the verb with past stem `lemma` occurs: the
+/// tie-breaker between two verbs that spell the same form.
+fn infinitive_frequency(lemma: &str) -> u64 {
+    crate::spell::word_frequency(&format!("{lemma}ن"))
+}
 
 /// Preverbs the token splitter and the verbal-spacing rule both treat as a
 /// prefix. Each feature adds its own extras beside this list.
@@ -206,9 +223,18 @@ fn split_imperfective(verb: &str) -> Option<(&str, &str)> {
     None
 }
 
-// Present stems that cannot be picked by "longest variant" because the lexicon also
-// contains light-verb alternatives (بود -> است/هست/باش, گفت -> گو/گوی, آمد -> آ/آی).
+// Present stems that cannot be picked by "longest variant": the lexicon also
+// contains light-verb alternatives (بود -> است/هست/باش, گفت -> گو/گوی, آمد -> آ/آی),
+// two variants tie on length (دوخت -> دوز/دوش), or the stem is keyed to another
+// lemma (کش -> کشت, کن -> کرد, گذار -> گذارد) so the verb has no key of its own.
 const PREFERRED_PRESENT: &[(&str, &str)] = &[
+    ("دوخت", "دوز"),
+    ("زیست", "زی"),
+    ("فرهیخت", "فرهنج"),
+    ("فروخت", "فروش"),
+    ("کشید", "کش"),
+    ("گذاشت", "گذار"),
+    ("کند", "کن"),
     ("بود", "باش"),
     ("آمد", "آی"),
     ("گفت", "گوی"),
@@ -261,8 +287,8 @@ impl MorphologyEngine {
             // the past stem invented `می‌آرستم` for `آرست`.
             //
             // The source also lists the infinitive as a key (`بیختن` -> `بیخت`).
-            // An infinitive is not a present stem, and picking it as the longest
-            // key produced `می‌بیختنم`.
+            // An infinitive is not a present stem; picking it as the longest
+            // key would yield `می‌بیختنم`.
             let infinitive = format!("{lemma}ن");
             let present = PREFERRED_PRESENT
                 .iter()
@@ -338,37 +364,8 @@ impl MorphologyEngine {
             // it. Strip the ending and find the entry whose present stem, with the
             // same preverb, is what is left. The past endings resolve the same way
             // for `برمی‌گشتم`, whose body is a past stem plus an ending.
-            for ending in crate::conjugation::PRESENT_ENDINGS {
-                let Some(stem_body) = body.strip_suffix(ending) else {
-                    continue;
-                };
-                if stem_body.is_empty() {
-                    continue;
-                }
-                let wanted = format!("{preverb}{stem_body}");
-                if let Some(roots) = self
-                    .verb_roots
-                    .values()
-                    .find(|roots| roots.present == wanted && roots.preverb == preverb)
-                {
-                    return Some(roots);
-                }
-            }
-            for ending in crate::conjugation::PAST_ENDINGS {
-                let Some(stem_body) = body.strip_suffix(ending) else {
-                    continue;
-                };
-                if stem_body.is_empty() {
-                    continue;
-                }
-                let wanted = format!("{preverb}{stem_body}");
-                if let Some(roots) = self
-                    .verb_roots
-                    .values()
-                    .find(|roots| roots.past == wanted && roots.preverb == preverb)
-                {
-                    return Some(roots);
-                }
+            if let Some(roots) = self.preverb_stem_roots(preverb, body) {
+                return Some(roots);
             }
         }
         let lemma = self.lemmatize(verb);
@@ -410,7 +407,9 @@ impl MorphologyEngine {
 
     /// The entry whose present stem is `prefix + body-without-a-person-ending`.
     fn preverb_stem_roots(&self, prefix: &str, body: &str) -> Option<&VerbRoots> {
-        for ending in crate::conjugation::PRESENT_ENDINGS {
+        let present = crate::conjugation::PRESENT_ENDINGS.map(|ending| (ending, false));
+        let past = crate::conjugation::PAST_ENDINGS.map(|ending| (ending, true));
+        for (ending, is_past) in present.into_iter().chain(past) {
             let Some(stem_body) = body.strip_suffix(ending) else {
                 continue;
             };
@@ -418,28 +417,12 @@ impl MorphologyEngine {
                 continue;
             }
             let wanted = format!("{prefix}{stem_body}");
-            if let Some(roots) = self
-                .verb_roots
-                .values()
-                .find(|roots| roots.present == wanted && roots.preverb == prefix)
-            {
-                return Some(roots);
-            }
-        }
-        for ending in crate::conjugation::PAST_ENDINGS {
-            let Some(stem_body) = body.strip_suffix(ending) else {
-                continue;
-            };
-            if stem_body.is_empty() {
-                continue;
-            }
-            let wanted = format!("{prefix}{stem_body}");
-            if let Some(roots) = self
-                .verb_roots
-                .values()
-                .find(|roots| roots.past == wanted && roots.preverb == prefix)
-            {
-                return Some(roots);
+            let found = self.verb_roots.values().find(|roots| {
+                let stem = if is_past { &roots.past } else { &roots.present };
+                *stem == wanted && roots.preverb == prefix
+            });
+            if found.is_some() {
+                return found;
             }
         }
         None
@@ -502,8 +485,8 @@ impl MorphologyEngine {
             Cow::Borrowed(key)
         } else {
             // A packed value is caller-supplied, so the range and the encoding
-            // must both be checked: the old slice panicked on a wild offset and
-            // `from_utf8_unchecked` was UB when an offset split a character.
+            // must both be checked: a wild offset must not panic, and an offset
+            // that splits a character must not reach `from_utf8_unchecked`.
             lemma_from_blob(packed).map_or(Cow::Borrowed(key), Cow::Borrowed)
         }
     }
@@ -552,14 +535,9 @@ impl MorphologyEngine {
     /// Lemma of one token from the noun and verb tables; returns the token when nothing matches.
     #[inline]
     pub fn lemmatize<'a>(&self, token: &'a str) -> Cow<'a, str> {
-        // The copula is a verb, but the noun lexicon lists the same spellings as
-        // identity rows; the verb table is the authority for these.
-        if COPULA_FORMS.contains(&token) {
-            if let Some(packed) = self.verb_stems.get(token) {
-                if let Some(lemma) = lemma_from_blob(packed) {
-                    return Cow::Borrowed(lemma);
-                }
-            }
+        // Before the noun lexicon, which lists `است` and `هست` as identity rows.
+        if let Some(lemma) = copula_lemma(token) {
+            return Cow::Borrowed(lemma);
         }
 
         // 1. Explicit imperfective verbs (می‌... / نمی‌...) always go to verb lemmatizer first
@@ -703,21 +681,42 @@ impl MorphologyEngine {
         // ending-strip below reads its final `د` as a 3sg present ending, leaving
         // `ترسان`, which is a form of the *different* verb `ترسید`. A stem that is
         // in the table whole is never a stem plus an ending.
-        if let Some(packed) = self.verb_stems.get(body) {
-            if let Some(lemma) = lemma_from_blob(packed) {
-                return Some(lemma);
-            }
+        if let Some(whole) = self.verb_stems.get(body).and_then(lemma_from_blob) {
+            // ...unless the token is also a present stem plus a person ending of
+            // a different verb. `کند` is the past stem of `کندن` and, far more
+            // often, `کن` + `د` of `کردن`; `برید`, `شوی` and `باشید` are the same
+            // case. The verb whose infinitive is more common wins, which keeps
+            // `خوابید` and `کشید` as they are.
+            return Some(match self.present_reading(body) {
+                Some(other) if infinitive_frequency(other) > infinitive_frequency(whole) => other,
+                _ => whole,
+            });
         }
         for ending in VERB_PERSON_ENDINGS {
             if let Some(cand) = body.strip_suffix(ending) {
-                if let Some(packed) = self.verb_stems.get(cand) {
-                    if let Some(lemma) = lemma_from_blob(packed) {
-                        return Some(lemma);
+                if let Some(lemma) = self.verb_stems.get(cand).and_then(lemma_from_blob) {
+                    // A perfect or participle ending follows the past stem only:
+                    // `رسانه‌ای` is not `رسان` + `ه‌ای`, and `اندیشه‌ای` not `اندیش`.
+                    if ending.starts_with('ه') && lemma != cand {
+                        continue;
                     }
+                    return Some(lemma);
                 }
             }
         }
         None
+    }
+
+    /// The verb `body` is a form of when read as present stem + person ending,
+    /// if that stem is the verb's own present stem.
+    fn present_reading(&self, body: &str) -> Option<&'static str> {
+        crate::conjugation::PRESENT_ENDINGS
+            .iter()
+            .find_map(|ending| {
+                let stem = body.strip_suffix(ending).filter(|stem| !stem.is_empty())?;
+                let lemma = self.verb_stems.get(stem).and_then(lemma_from_blob)?;
+                (self.verb_roots.get(lemma)?.present == stem).then_some(lemma)
+            })
     }
 }
 

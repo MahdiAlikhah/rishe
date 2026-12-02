@@ -15,9 +15,9 @@ impl SentenceSplitter {
 
         while let Some((idx, ch)) = chars.next() {
             // `\r\n` is one break, and the other characters `str::lines` and the
-            // detokenizer already treat as lines. Only `\n` used to count, so
-            // `sent_tokenize("خط اول\rخط دوم")` returned one sentence while
-            // `normalize` handled the same text differently.
+            // detokenizer already treat as lines, so
+            // `sent_tokenize("خط اول\rخط دوم")` gives two sentences, consistent
+            // with `normalize`.
             if matches!(
                 ch,
                 '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
@@ -37,7 +37,8 @@ impl SentenceSplitter {
                 continue;
             }
 
-            if matches!(ch, '.' | '؟' | '?' | '!' | '۔') {
+            // `…` ends a sentence exactly as `...` does.
+            if matches!(ch, '.' | '؟' | '?' | '!' | '۔' | '…') {
                 if ch == '.' && Self::is_decimal_dot(text, idx) {
                     continue;
                 }
@@ -45,7 +46,7 @@ impl SentenceSplitter {
                 let mut end_punct_idx = idx + ch.len_utf8();
                 let mut is_ellipsis = false;
                 while let Some(&(next_idx, next_ch)) = chars.peek() {
-                    if matches!(next_ch, '.' | '؟' | '?' | '!' | '۔') {
+                    if matches!(next_ch, '.' | '؟' | '?' | '!' | '۔' | '…') {
                         if ch == '.' && next_ch == '.' {
                             is_ellipsis = true;
                         }
@@ -151,8 +152,8 @@ mod tests {
 
     #[test]
     fn every_line_break_splits() {
-        // Only `\n` used to count, so `\r` and the Unicode separators came back as
-        // one sentence while `normalize` handled the same text differently.
+        // Counting only `\n` would leave `\r` and the Unicode separators in one
+        // sentence, inconsistent with `normalize`.
         assert_eq!(SentenceSplitter::split("یک\rدو"), ["یک", "دو"]);
         // `\r\n` is one break, not an empty sentence between the two halves.
         assert_eq!(SentenceSplitter::split("یک\r\nدو"), ["یک", "دو"]);
@@ -205,6 +206,8 @@ mod tests {
     #[test]
     fn ellipsis_and_closing_brackets_stay_in_the_sentence() {
         assert_eq!(SentenceSplitter::split("صبر... بعد"), ["صبر...", "بعد"]);
+        assert_eq!(SentenceSplitter::split("صبر… بعد"), ["صبر…", "بعد"]);
+        assert_eq!(SentenceSplitter::split("صبر…؟ بعد"), ["صبر…؟", "بعد"]);
         assert_eq!(SentenceSplitter::split("«سلام.» بعد"), ["«سلام.»", "بعد"]);
     }
 

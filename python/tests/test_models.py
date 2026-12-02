@@ -1,15 +1,21 @@
-import hashlib
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from rishe import Entity, ModelPack, Pipeline, SentenceEmbedder, TaggedToken, hub
-from rishe.cli import main
+
+
+def rishe_cli(*args, stdin=""):
+    """Run the console script's code in a child, the way a shell would."""
+    done = subprocess.run(
+        [sys.executable, "-m", "rishe", *args], input=stdin.encode(), capture_output=True
+    )
+    return done.returncode, done.stdout.decode("utf-8")
 
 PACK_ROOT = Path(os.environ["RISHE_TEST_PACK"]) if os.environ.get("RISHE_TEST_PACK") else None
 DEPPARSE_PACK = (
@@ -113,85 +119,38 @@ class TinyPackTest(unittest.TestCase):
         self.assertEqual(pipe.pos("good bad")[1].tag, "B")
 
     def test_cli_serve_tiny_pack(self):
-        output = StringIO()
         request = json.dumps({"command": "pos", "text": "good bad"}) + "\n"
-        with patch("sys.stdin", StringIO(request)), redirect_stdout(output):
-            code = main(["serve", "--pos-pack", str(TINY_PACK)])
+        code, output = rishe_cli("serve", "--pos-pack", str(TINY_PACK), stdin=request)
         self.assertEqual(code, 0)
-        response = json.loads(output.getvalue().strip())
+        response = json.loads(output.strip())
         self.assertTrue(response["ok"])
         self.assertEqual(response["result"][1]["tag"], "B")
 
 
 class PackCacheTest(unittest.TestCase):
-    def test_pack_cache(self):
+    def test_the_python_hub_reaches_the_rust_cache(self):
+        self.assertEqual(hub.PACKS["depparse-compact"], "depparse")
+        self.assertIn("model.onnx", hub.PACK_REQUIRED)
+        self.assertEqual(len(hub.MODELS["rishe-embed-fa-300-v2"].sha256), 64)
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {"RISHE_HOME": root}):
+                self.assertEqual(hub.cache_dir(), Path(root) / "models")
                 self.assertIsNone(hub.cached("pos-compact"))
-                self.assertEqual(hub.PACKS["depparse-compact"], "depparse")
-                target = Path(root) / "models" / "pos-compact"
-                target.mkdir(parents=True)
-                files = {name: b"data-" + name.encode() for name in hub.PACK_REQUIRED}
-                for name, data in files.items():
-                    (target / name).write_bytes(data)
-                # The three required names alone are no longer enough: `cached` now
-                # checks the manifest pin, so `list`/`path` agree with `verify`.
-                self.assertIsNone(hub.cached("pos-compact"))
-                manifest = {
-                    "tasks": {
-                        "pos": {
-                            "files": {
-                                name: {"sha256": hashlib.sha256(data).hexdigest()}
-                                for name, data in files.items()
-                            }
-                        }
-                    }
-                }
-                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
-                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-                digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-                with patch.object(hub, "PACK_MANIFEST_SHA256", digest):
-                    self.assertEqual(hub.cached("pos-compact"), target)
-                    self.assertEqual(hub.path("pos-compact"), target)
-                    self.assertEqual(hub.info("pos-compact")["path"], str(target))
-                    self.assertTrue(hub.remove("pos-compact"))
-                    self.assertFalse(hub.remove("pos-compact"))
-                    self.assertIsNone(hub.cached("pos-compact"))
-                with self.assertRaises(ValueError):
-                    hub.cached("unknown")
+                self.assertIsNone(hub.info("rishe-embed-fa-300-v2"))
+                self.assertFalse(hub.verify("pos-compact"))
+                self.assertFalse(hub.remove("pos-compact"))
+                self.assertFalse(hub.unlock("pos-compact"))
                 with self.assertRaises(FileNotFoundError):
                     hub.path("ner-compact")
-
-    def test_a_pack_whose_manifest_pin_moved_is_not_cached(self):
-        """After a version bump the old pack was still reported `cached`.
-
-        `verify` called the same directory `invalid` and the stale weights were
-        still loaded, because only the three required file names were checked.
-        """
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {"RISHE_HOME": root}):
-                target = Path(root) / "models" / "pos-compact"
-                target.mkdir(parents=True)
-                files = {name: b"data-" + name.encode() for name in hub.PACK_REQUIRED}
-                for name, data in files.items():
-                    (target / name).write_bytes(data)
-                manifest = {
-                    "tasks": {
-                        "pos": {
-                            "files": {
-                                name: {"sha256": hashlib.sha256(data).hexdigest()}
-                                for name, data in files.items()
-                            }
-                        }
-                    }
-                }
-                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
-                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-                # A pin for a manifest this cache does not hold, i.e. the old pack
-                # after an upgrade.
-                with patch.object(hub, "PACK_MANIFEST_SHA256", "0" * 64):
-                    self.assertIsNone(hub.cached("pos-compact"))
-                    self.assertFalse(hub.verify("pos-compact"))
+                for bad in (
+                    lambda: hub.cached("unknown"),
+                    lambda: hub.pull("unknown"),
+                    lambda: hub.pull("pos-compact", sha256="0" * 64),
+                    lambda: hub.pull("https://example.com/m.vec", sha256="not-hex"),
+                    lambda: hub.pull("ftp://example.com/m.vec", sha256="0" * 64),
+                ):
+                    with self.assertRaises(ValueError):
+                        bad()
 
     def test_a_directory_at_the_cache_path_is_not_a_cached_model(self):
         """`cached` used `exists()`, so a directory counted as a pulled model.
@@ -247,26 +206,6 @@ class PackCacheTest(unittest.TestCase):
                     sorted(info), ["bytes", "kind", "name", "partial", "path"]
                 )
 
-    def test_pull_refuses_a_name_that_could_escape_the_cache(self):
-        """The inferred filename is joined onto the cache dir, so it must be one name."""
-        # A forward-slash traversal collapses to a plain name, which is safe.
-        self.assertEqual(hub._safe_filename("../../escaped.bin"), "escaped.bin")
-        # A backslash is only a separator on Windows, so it is refused outright
-        # rather than collapsed: collapsing would make the same URL behave
-        # differently per platform. This matches `infer_filename` in src/hub.rs.
-        for name in ("..\\..\\escaped.bin", "a\\b.bin", "C:\\x.bin", "a:b.bin"):
-            with self.assertRaises(ValueError, msg=name):
-                hub._safe_filename(name)
-        # A name with nothing usable in it is refused rather than guessed.
-        for name in ("", ".", ".."):
-            with self.assertRaises(ValueError, msg=name):
-                hub._safe_filename(name)
-
-    def test_pull_drops_a_query_string_from_the_name(self):
-        self.assertEqual(hub._safe_filename("model.vec?download=true"), "model.vec")
-        self.assertEqual(hub._safe_filename("model.vec#frag"), "model.vec")
-        self.assertEqual(hub._safe_filename("a/b/model.vec"), "model.vec")
-
     def test_remove_and_info_see_a_partial_pack(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {"RISHE_HOME": root}):
@@ -298,87 +237,6 @@ class PackCacheTest(unittest.TestCase):
             present.mkdir()
             with self.assertRaises(ValueError):
                 ModelPack(str(present))
-    def test_verify_pack(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {"RISHE_HOME": root}):
-                target = Path(root) / "models" / "pos-compact"
-                target.mkdir(parents=True)
-                files = {
-                    name: (b"data-" + name.encode())
-                    for name in hub.PACK_REQUIRED
-                }
-                for name, data in files.items():
-                    (target / name).write_bytes(data)
-                manifest = {
-                    "tasks": {
-                        "pos": {
-                            "files": {
-                                name: {"sha256": hashlib.sha256(data).hexdigest()}
-                                for name, data in files.items()
-                            }
-                        }
-                    }
-                }
-                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
-                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-                digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-                with patch.object(hub, "PACK_MANIFEST_SHA256", digest):
-                    self.assertTrue(hub.verify("pos-compact"))
-                    (target / "model.onnx").write_bytes(b"corrupt")
-                    self.assertFalse(hub.verify("pos-compact"))
-
-
-class ManifestSchemaTest(unittest.TestCase):
-    def test_absent_schema_means_one(self):
-        self.assertEqual(hub._manifest_schema({}), 1)
-        self.assertEqual(hub._manifest_schema({"tasks": {}}), 1)
-
-    def test_schema_one_is_accepted(self):
-        self.assertEqual(hub._manifest_schema({"schema": 1}), hub.MANIFEST_SCHEMA)
-
-    def test_newer_schema_is_refused(self):
-        with self.assertRaises(ValueError) as caught:
-            hub._manifest_schema({"schema": 2})
-        message = str(caught.exception)
-        self.assertIn("schema 2", message)
-        self.assertIn("reads schema 1", message)
-
-    def test_non_integer_schema_is_refused(self):
-        for schema in ("1", 1.5, True, None):
-            with self.subTest(schema=schema), self.assertRaises(ValueError):
-                hub._manifest_schema({"schema": schema})
-
-    def test_verify_refuses_a_newer_manifest_schema(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {"RISHE_HOME": root}):
-                target = Path(root) / "models" / "pos-compact"
-                target.mkdir(parents=True)
-                for name in hub.PACK_REQUIRED:
-                    (target / name).write_bytes(b"x")
-                manifest_path = Path(root) / "models" / "rishe-models-manifest.json"
-                manifest_path.write_text(
-                    json.dumps({"schema": 2, "tasks": {}}), encoding="utf-8"
-                )
-                digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-                with patch.object(hub, "PACK_MANIFEST_SHA256", digest):
-                    with self.assertRaisesRegex(ValueError, "schema 2"):
-                        hub.verify("pos-compact")
-
-    def test_pull_pack_refuses_a_newer_manifest_schema(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {"RISHE_HOME": root}):
-
-                def fake_download(url, target, sha256, *, force=False):
-                    path = Path(target)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(
-                        json.dumps({"schema": 2, "tasks": {}}), encoding="utf-8"
-                    )
-                    return path
-
-                with patch.object(hub, "_download", side_effect=fake_download):
-                    with self.assertRaisesRegex(ValueError, "schema 2"):
-                        hub._pull_pack("pos-compact")
 
 
 @unittest.skipUnless(
@@ -401,19 +259,11 @@ class DependencyParseTest(unittest.TestCase):
         self.assertEqual(len(batch), 2)
 
     def test_cli_depparse(self):
-        output = StringIO()
-        with redirect_stdout(output):
-            code = main(
-                [
-                    "depparse",
-                    "--pack",
-                    str(DEPPARSE_PACK),
-                    "--json",
-                    "کتاب‌های خوب را به دوستانم می‌دهم.",
-                ]
-            )
+        code, output = rishe_cli(
+            "depparse", "--pack", str(DEPPARSE_PACK), "--json", "کتاب‌های خوب را به دوستانم می‌دهم."
+        )
         self.assertEqual(code, 0)
-        rows = json.loads(output.getvalue())
+        rows = json.loads(output)
         self.assertEqual(sum(row["head"] is None for row in rows), 1)
         self.assertTrue(all("relation" in row for row in rows))
 
@@ -517,21 +367,17 @@ class ModelPackTest(unittest.TestCase):
         self.assertEqual(pipe.pos("کتاب‌های خوب")[0].tag, "NOUN")
 
     def test_cli_serve_pack(self):
-        output = StringIO()
         request = json.dumps({"command": "pos", "text": "کتاب‌های خوب"}) + "\n"
-        with patch("sys.stdin", StringIO(request)), redirect_stdout(output):
-            code = main(["serve", "--pos-pack", str(PACK_ROOT / "pos")])
+        code, output = rishe_cli("serve", "--pos-pack", str(PACK_ROOT / "pos"), stdin=request)
         self.assertEqual(code, 0)
-        response = json.loads(output.getvalue().strip())
+        response = json.loads(output.strip())
         self.assertTrue(response["ok"])
         self.assertEqual(response["result"][0]["tag"], "NOUN")
 
     def test_cli_pack(self):
-        output = StringIO()
-        with redirect_stdout(output):
-            code = main(["pos", "--pack", str(PACK_ROOT / "pos"), "کتاب‌های خوب"])
+        code, output = rishe_cli("pos", "--pack", str(PACK_ROOT / "pos"), "کتاب‌های خوب")
         self.assertEqual(code, 0)
-        self.assertIn("NOUN", output.getvalue())
+        self.assertIn("NOUN", output)
 
 
 if __name__ == "__main__":

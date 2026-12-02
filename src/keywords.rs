@@ -15,8 +15,7 @@ fn is_keyword_word(word: &str) -> bool {
 /// Top `top_n` RAKE phrases of at most `max_length` words, ordered by word degree score.
 ///
 /// A `top_n` of 0 asks for no phrases and a `max_length` of 0 allows no words, so
-/// both return nothing. `max_length` used to be clamped to 1, which answered a
-/// request for "at most 0 words" with one-word phrases.
+/// both return nothing rather than one-word phrases.
 ///
 /// `max_length` is capped at the crate's `MAX_NGRAM` (10), the same ceiling
 /// `ngrams` enforces: enumerating every window up to a document-sized length is
@@ -104,8 +103,8 @@ pub fn textrank(text: &str, top_n: usize, max_length: usize, window: usize) -> V
         return Vec::new();
     }
     // Same ceiling `rake` enforces. Both levers are quadratic in a caller-supplied
-    // value: 200 words at `max_length = 200` was 58 ms against 1.6 ms at 3, and
-    // 800 words at `window = 800` was 663 ms against 5 ms at 2.
+    // value: 200 words at `max_length = 200` costs 58 ms against 1.6 ms at 3, and
+    // 800 words at `window = 800` costs 663 ms against 5 ms at 2.
     let max_length = max_length.min(crate::MAX_NGRAM);
     let window = window.min(crate::MAX_NGRAM);
     let sentences = textrank_sentences(text);
@@ -124,17 +123,13 @@ pub fn textrank(text: &str, top_n: usize, max_length: usize, window: usize) -> V
             .collect();
         let mut i = 0;
         while i < words.len() {
-            if !is_keyword_word(&words[i]) || !scores.contains_key(words[i].as_str()) {
+            if !is_keyword_word(&words[i]) {
                 i += 1;
                 continue;
             }
             let mut phrase = vec![words[i].as_str()];
             let mut j = i + 1;
-            while j < words.len()
-                && phrase.len() < max_length
-                && is_keyword_word(&words[j])
-                && scores.contains_key(words[j].as_str())
-            {
+            while j < words.len() && phrase.len() < max_length && is_keyword_word(&words[j]) {
                 phrase.push(words[j].as_str());
                 j += 1;
             }
@@ -281,7 +276,7 @@ mod tests {
     #[test]
     fn textrank_phrases_come_from_adjacent_words() {
         // A stopword is a phrase boundary, not a deletion: `کتاب` and `خانه` are
-        // not neighbours, and the old fixed-window scan joined them anyway.
+        // not neighbours, so they never join into one phrase.
         let phrases = textrank("کتاب خوب بود و خانه بزرگ", 5, 3, 2);
         assert!(
             !phrases.iter().any(|phrase| phrase == "کتاب خانه"),
@@ -314,10 +309,9 @@ mod tests {
 
     #[test]
     fn an_unclamped_max_length_stays_linear() {
-        // `max_length` was passed straight to the n-gram builder, which enumerates
-        // every distinct n-gram up to that length: 200 words at `max_length = 200`
-        // took 58 ms against 1.6 ms at 3, and doubling the cap quadrupled the work.
-        // The ceiling is `MAX_NGRAM`, the same one `ngrams` already enforces, so
+        // Without a cap, the n-gram builder enumerates every distinct n-gram up to
+        // `max_length`, and doubling the cap quadruples the work.
+        // The ceiling is `MAX_NGRAM`, the same one `ngrams` enforces, so
         // asking for more words than that returns the same phrases as asking for
         // exactly `MAX_NGRAM`.
         let text = (0..200)
@@ -333,10 +327,9 @@ mod tests {
 
     #[test]
     fn textrank_clamps_both_levers() {
-        // `rake` clamped `max_length` but `textrank` clamped neither lever, and
-        // `window` is quadratic too: 800 words took 663 ms at `window = 800`
-        // against 5 ms at 2. Both now pass through the same ceiling, so asking for
-        // more cannot cost more.
+        // `window` is quadratic like `max_length`: unclamped, 800 words cost 663 ms
+        // at `window = 800` against 5 ms at 2. Both levers pass through the same
+        // ceiling, so asking for more cannot cost more.
         let text = (0..200)
             .map(|index| format!("واژه{index} کلمه{index}"))
             .collect::<Vec<_>>()

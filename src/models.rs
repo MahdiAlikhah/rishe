@@ -307,8 +307,7 @@ pub struct ModelPack {
     runnable: Runnable,
     /// Which graph output holds this task's logits.
     ///
-    /// Always 0 for a single-task pack, which is every pack published before
-    /// merged packs existed. A merged pack names one output per head, because
+    /// Always 0 for a single-task pack. A merged pack names one output per head, because
     /// `outputs.first()` would otherwise tag every task with the POS head.
     output: usize,
     /// Whether the model takes `token_type_ids` as a third input.
@@ -389,7 +388,7 @@ impl ModelPack {
 
         // Two pack layouts share this file.
         //
-        // Single-task, which every pack published before merged packs used:
+        // Single-task:
         //   { "task": "pos", "labels": [...], "max_len": 192 }
         //
         // Merged, one backbone with several heads in one graph:
@@ -444,8 +443,8 @@ impl ModelPack {
             .enumerate()
             .filter_map(|(index, value)| match value.as_str() {
                 Some(label) => Some(label.to_owned()),
-                // A non-string label used to be dropped, so the model's class
-                // index no longer matched the label list. Refuse it instead.
+                // A non-string label is refused: dropping it would shift the
+                // model's class indices against the label list.
                 None => {
                     non_string_label = Some(index);
                     None
@@ -604,7 +603,7 @@ impl ModelPack {
     /// A token the tokenizer cannot represent at all — one whose own subword
     /// pieces exceed `max_len`, and which has no `[UNK]` to stand in for it —
     /// keeps no tag and is left out of the result, so the output can be shorter
-    /// than the token stream. That is deliberate: the alternative was dropping
+    /// than the token stream. That is deliberate: the alternative is dropping
     /// every word after it. A text made only of such a token is an error instead,
     /// because an empty list would read as "nothing to tag".
     pub fn tags(&self, text: &str) -> Result<Vec<TaggedToken>, String> {
@@ -776,9 +775,8 @@ impl ModelPack {
         // word offsets to preserve, and the model's own template wants one
         // sequence.
         //
-        // But only the first `max_len` ids are ever read, and the tokenizer used to
-        // run over the whole input first: an 8 MB text cost 2.3 s and threw almost
-        // all of it away. Enable-at-load truncation does not help, because
+        // But only the first `max_len` ids are ever read, so tokenizing the whole
+        // input would waste time (an 8 MB text costs 2.3 s). Enable-at-load truncation does not help, because
         // `post_process` truncates *after* `encode_single_sequence` has tokenized
         // everything. Encoding a whitespace-aligned prefix does: a cut at a word
         // boundary cannot change the tokens before it, so the ids are exactly the
@@ -944,8 +942,8 @@ impl ModelPack {
     /// Word-level single call: tag pre-tokenized words, returning `(word, tag)`.
     ///
     /// One model pass holds only the words that fit in `max_len` subword pieces,
-    /// so a longer input is tagged in several passes. It used to come back with
-    /// tags for the first ~190 words and nothing after them, with no error.
+    /// so a longer input is tagged in several passes rather than only its
+    /// first ~190 words.
     pub fn tags_from_words(&self, words: &[&str]) -> Result<Vec<(String, String)>, String> {
         let mut result = Vec::with_capacity(words.len());
         let mut rest = words;
@@ -1024,8 +1022,8 @@ impl ModelPack {
         let Some((ids, positions, kept, visited)) = self.encode_words(&words)? else {
             // `encode_words` returns `None` when it encoded none of the words,
             // which for a non-empty input means the first word alone is longer
-            // than `max_len`. That used to come back as an empty parse and exit
-            // 0, while the same word in second position was a hard error.
+            // than `max_len`. That is an error, as it is for the same word in
+            // second position, not an empty parse.
             return Err(format!(
                 "no word in the input fits the model's {}-piece limit; split the text into shorter sentences",
                 self.max_len
@@ -1060,7 +1058,9 @@ impl ModelPack {
         let positions: Vec<i64> = positions.into_iter().map(|value| value as i64).collect();
         let mask = vec![true; word_count];
 
-        let scores = {
+        // Both passes feed the same five tensors; only the head indices differ
+        // (zeros for the arc pass, the decoded tree for the relation pass).
+        let run_with_heads = |heads: Vec<i64>| {
             let input_ids = Array2::from_shape_vec(sequence_shape, padded_ids.clone())
                 .map_err(|error| format!("invalid input shape: {error}"))?
                 .tract()
@@ -1077,11 +1077,11 @@ impl ModelPack {
                 .map_err(|error| format!("invalid word mask: {error}"))?
                 .tract()
                 .map_err(|error| format!("cannot build word mask: {error}"))?;
-            let head_indices = Array2::<i64>::zeros(word_shape)
+            let head_indices = Array2::from_shape_vec(word_shape, heads)
+                .map_err(|error| format!("invalid head indices: {error}"))?
                 .tract()
                 .map_err(|error| format!("cannot build head indices: {error}"))?;
-            let outputs = self
-                .runnable
+            self.runnable
                 .run([
                     input_ids,
                     attention_mask,
@@ -1089,7 +1089,11 @@ impl ModelPack {
                     word_mask,
                     head_indices,
                 ])
-                .map_err(|error| format!("inference failed: {error}"))?;
+                .map_err(|error| format!("inference failed: {error}"))
+        };
+
+        let scores = {
+            let outputs = run_with_heads(vec![0; word_count])?;
             let arcs = outputs
                 .first()
                 .ok_or_else(|| "model returned no arc scores".to_string())?
@@ -1122,36 +1126,7 @@ impl ModelPack {
             })
             .collect();
 
-        let input_ids = Array2::from_shape_vec(sequence_shape, padded_ids)
-            .map_err(|error| format!("invalid input shape: {error}"))?
-            .tract()
-            .map_err(|error| format!("cannot build input tensor: {error}"))?;
-        let attention_mask = Array2::from_shape_vec(sequence_shape, attention)
-            .map_err(|error| format!("invalid attention mask: {error}"))?
-            .tract()
-            .map_err(|error| format!("cannot build attention mask: {error}"))?;
-        let word_positions = Array2::from_shape_vec(word_shape, positions)
-            .map_err(|error| format!("invalid word positions: {error}"))?
-            .tract()
-            .map_err(|error| format!("cannot build word positions: {error}"))?;
-        let word_mask = Array2::from_shape_vec(word_shape, mask)
-            .map_err(|error| format!("invalid word mask: {error}"))?
-            .tract()
-            .map_err(|error| format!("cannot build word mask: {error}"))?;
-        let head_indices = Array2::from_shape_vec(word_shape, head_indices)
-            .map_err(|error| format!("invalid head indices: {error}"))?
-            .tract()
-            .map_err(|error| format!("cannot build head indices: {error}"))?;
-        let outputs = self
-            .runnable
-            .run([
-                input_ids,
-                attention_mask,
-                word_positions,
-                word_mask,
-                head_indices,
-            ])
-            .map_err(|error| format!("inference failed: {error}"))?;
+        let outputs = run_with_heads(head_indices)?;
         // Depparse graphs return arcs first and relation logits second, so this
         // reads output 1 while `self.output` (used by the taggers) stays 0. The
         // two are separate outputs of one graph, not a head selection.
@@ -1212,7 +1187,7 @@ mod tests {
     /// Path of a downloaded test pack, or `None` when the variable is unset.
     ///
     /// `pull_test_packs.py` exports these, and `pack-tests` in CI asserts they
-    /// are set before running. A plain `return` when missing turned a mistyped
+    /// are set before running. A silent `return` when missing would turn a mistyped
     /// variable name into a passing test, so a set-but-missing path is an error.
     fn pack_path(name: &str) -> Option<std::path::PathBuf> {
         let value = std::env::var(name).ok()?;
@@ -1411,7 +1386,7 @@ mod tests {
 
     #[test]
     fn a_label_that_is_not_a_string_is_refused() {
-        // A non-string label was dropped, which shifted every later class index.
+        // Guards against dropping a non-string label, which shifts every later class index.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1464,7 +1439,7 @@ mod tests {
     #[test]
     fn a_long_input_is_tagged_in_chunks_instead_of_cut() {
         // One pass held only the words that fit in `max_len` pieces, so every
-        // word past the limit came back without a tag and without an error.
+        // word past the limit would be left without a tag and without an error.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1490,7 +1465,7 @@ mod tests {
     #[test]
     fn one_over_long_word_does_not_drop_the_words_after_it() {
         // `encode_words` refuses a word whose own pieces exceed `max_len`; the
-        // loop used to stop there and return tags only for the words before it.
+        // loop must keep going rather than return tags only for the words before it.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1529,8 +1504,8 @@ mod tests {
 
     #[test]
     fn a_first_word_that_cannot_be_encoded_is_an_error_not_an_empty_parse() {
-        // `depparse` turned the `encode_words` `None` into an empty parse and exit
-        // 0, while the same word in second position was a hard error.
+        // Without this, `depparse` turns the `encode_words` `None` into an empty
+        // parse and exit 0, while the same word in second position is a hard error.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1566,7 +1541,7 @@ mod tests {
     fn a_parse_with_more_words_than_the_decoder_accepts_is_an_error() {
         // One model pass can encode up to `max_len` pieces, and a whole-sentence
         // parse needs a `words × (words + 1)` score matrix, so a long paragraph
-        // was an out-of-memory kill instead of an error.
+        // would be an out-of-memory kill instead of an error.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1700,8 +1675,8 @@ mod tests {
     fn a_single_task_pack_missing_labels_is_not_mistaken_for_a_merged_one() {
         // A merged pack has no top-level `task` or `labels`; a broken single-task
         // pack has a `task` but no `labels`. Without that distinction the second
-        // was reported as "a merged pack holding several heads (task)", which
-        // sends the reader looking for a heads map that was never there.
+        // is reported as "a merged pack holding several heads (task)", which
+        // sends the reader looking for a heads map that does not exist.
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-pack");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2055,7 +2030,7 @@ mod tests {
         // The depparse packs take five inputs and feed all five themselves, so
         // rejecting an unusual count at load refused a pack that already worked.
         // This is the local guard: the depparse pack test is env-gated, so
-        // without this fixture the regression only shows up in CI.
+        // without this fixture a regression only shows up in CI.
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-five-pack");
         let pack = ModelPack::load(&path).expect("a five-input pack must load");
@@ -2065,11 +2040,10 @@ mod tests {
 
     #[test]
     fn a_three_input_tagging_pack_tags_through_tag_once() {
-        // `tag_once` called `runnable.run([input_ids, attention_mask])` directly
-        // while `sentence_vector` already went through `run_with_segments`, so a
-        // pack exported with `token_type_ids` embedded fine and failed to tag
-        // with "expected 3 got 2". The only 3-input fixture was a sentence pack,
-        // which never reaches `tag_once`, so nothing caught it.
+        // `tag_once` must go through `run_with_segments` like `sentence_vector`;
+        // calling `runnable.run([input_ids, attention_mask])` directly makes a
+        // pack exported with `token_type_ids` fail to tag with "expected 3 got 2".
+        // This fixture is a tagging pack, so it reaches `tag_once`.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/tiny-three-input-pack");
         let pack = ModelPack::load(&path).expect("load three-input pack");

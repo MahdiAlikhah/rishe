@@ -45,9 +45,8 @@ impl TokenSplitter {
 
         // A whole token the verb table knows is a verb form, not a preverb plus a
         // word: `بردم` is `بردن` 1sg, not `بر` + `دم`; `بازگشتم` is `بازگشتن`, not
-        // `باز` + `گشتم`; `دریافتم` is `دریافت`, not `در` + `یافتم`. The preverb
-        // reading used to win because it ran first, which cut 445 of the 7,208
-        // shipped verb forms.
+        // `باز` + `گشتم`; `دریافتم` is `دریافت`, not `در` + `یافتم`. This check
+        // runs before the preverb reading, which would cut many verb forms.
         //
         // `is_verb_form` reads every form the verb table knows, including one it
         // lists only by past stem plus a person ending (`دریافتم` -> `دریافت`).
@@ -58,7 +57,7 @@ impl TokenSplitter {
         // A known noun plus a noun suffix is a real morpheme boundary, so it wins
         // over a preverb guess: `درخواست‌ها` is `درخواست` + `ها`, not `در` +
         // `خواست‌ها`, and `درصدها` is `درصد` + `ها`, not `در` + `صدها`. These two
-        // loops used to run after the prefix loop, which had already taken both.
+        // loops therefore run before the prefix loop.
         for &suffix in ZWNJ_NOUN_SUFFIXES {
             if let Some(stem) = token.strip_suffix(suffix) {
                 if !stem.is_empty() && morph.is_known_noun(stem) {
@@ -115,10 +114,6 @@ impl TokenSplitter {
             {
                 return vec![first.to_string(), second.to_string()];
             }
-        }
-
-        if morph.is_known_noun(token) {
-            return vec![token.to_string()];
         }
 
         vec![token.to_string()]

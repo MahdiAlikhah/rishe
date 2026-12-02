@@ -14,6 +14,14 @@ fn morphology() -> &'static MorphologyEngine {
 
 static WORD_FREQ_FST_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/word_freq.fst"));
 
+/// Corpus frequency of `word` in the bundled list, 0 when it is not listed.
+pub(crate) fn word_frequency(word: &str) -> u64 {
+    static FREQ: OnceLock<Map<&'static [u8]>> = OnceLock::new();
+    FREQ.get_or_init(|| Map::new(WORD_FREQ_FST_BYTES).expect("Corrupted word_freq.fst"))
+        .get(word)
+        .unwrap_or(0)
+}
+
 const ALPHABET: &[char] = &[
     'آ', 'ا', 'ب', 'پ', 'ت', 'ث', 'ج', 'چ', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'ژ', 'س', 'ش', 'ص', 'ض',
     'ط', 'ظ', 'ع', 'غ', 'ف', 'ق', 'ک', 'گ', 'ل', 'م', 'ن', 'و', 'ه', 'ی', 'ء', 'أ', 'إ', 'ؤ', 'ئ',
@@ -96,7 +104,7 @@ impl SpellChecker {
     /// and detokenize the result.
     ///
     /// A word the morphology can analyse is never rewritten: `زدم` is a form of
-    /// `زدن`, and treating it as a misspelling turned it into `دم`.
+    /// `زدن`, and treating it as a misspelling would turn it into `دم`.
     pub fn correct(&self, text: &str) -> String {
         let mut out = Vec::new();
         let morphology = morphology();
@@ -192,8 +200,8 @@ mod tests {
 
     #[test]
     fn every_edit_of_the_old_set_is_visited() {
-        // The naive rebuild of the previous `edits()`; if the sets agree, the
-        // buffer-reusing version lost no candidate and invented none.
+        // A naive rebuild of the edit set; if the sets agree, the buffer-reusing
+        // version loses no candidate and invents none.
         let word: Vec<char> = "کتاب".chars().collect();
         let mut expected = std::collections::BTreeSet::new();
         let n = word.len();
@@ -243,7 +251,7 @@ mod tests {
     fn known_inflections_are_not_corrected() {
         let checker = SpellChecker::new();
         // `زدم` is a form of `زدن`, not a misspelling of `دم`; the morphology
-        // guard now keeps every word it can analyse.
+        // guard keeps every word it can analyse.
         assert_eq!(checker.correct("زنگ زدم"), "زنگ زدم");
         assert_eq!(checker.correct("در را بستم"), "در را بستم");
         // A real misspelling is still fixed.

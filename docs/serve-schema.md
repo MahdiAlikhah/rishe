@@ -59,9 +59,8 @@ Failure:
 ```
 
 Exactly one of `result` and `error` is present. The examples below show the
-bytes the Rust binary writes today: compact JSON with the object keys in
-alphabetical order. The console script writes the same objects without the
-compact separators (`{"ok": true, "result": ...}`). Whitespace and object field
+bytes both the Rust binary and the console script write today: compact JSON with
+the object keys in alphabetical order. Whitespace and object field
 order are not part of the protocol; clients must not depend on them. Error
 message wording is not part of the protocol either — the shape is.
 
@@ -86,9 +85,8 @@ Response:
 | `version` | string | version of the server answering (its Rust crate or Python package version) |
 
 A client checks `protocol` first: a value other than `1` means the server does
-not speak this protocol. `version` reports the code that is running: the Rust
-binary reports its Cargo package version and the console script reports the
-installed `rishe` package version, the same number for a matching release. The
+not speak this protocol. `version` reports the code that is running: the
+package version, the same for the binary and the console script. The
 handshake ignores every other request field. This is the bare version string;
 `rishe --version` on either CLI prints the same version with the program name
 (`rishe x.y.z`).
@@ -159,7 +157,7 @@ Request fields:
 
 Order matters, and it is the caller's to get right. A masker only sees a string,
 so a later masker can consume what an earlier one wrote: `["url","non_persian"]`
-keeps `<URL>`, because `url` shields its placeholder for the rest of the chain,
+keeps `<URL>`, because later maskers never see the placeholder `url` wrote,
 but `["non_persian","url"]` returns `به ://. برو` — `non_persian` deleted the URL's
 letters and left the punctuation, so `url` had nothing to match. The default
 order is the safe one; put `url` and `email` before the maskers that delete

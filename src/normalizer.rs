@@ -49,9 +49,9 @@ fn flatten_ezafe<'a>(input: &'a str) -> Cow<'a, str> {
         // The ezafe yā is word-final, so strip it only when a word boundary
         // follows. `خانه‌یی` keeps its `ی` (the yā is followed by another letter),
         // and so does `خانه یا`, where `یا` is a separate word.
-        // A digit or Latin letter counts as part of a word: `خانه ی2` used to lose
-        // both the `ی` and the space and come back as `خانه۲`, one token that is
-        // not a word.
+        // A digit or Latin letter counts as part of a word: losing both the `ی`
+        // and the space in `خانه ی2` would give `خانه۲`, one token that is not a
+        // word.
         let candidate = after
             .strip_prefix("\u{200C}\u{6CC}")
             .or_else(|| after.strip_prefix(" \u{6CC}"));
@@ -159,10 +159,9 @@ impl Normalizer {
                         s.push_str(&input[..byte_idx]);
                         s
                     });
-                    // The table's targets used to skip the letter rules, so a
-                    // medallion form came out as U+0649, which is not Persian and
-                    // made `normalize` non-idempotent. Run them through the same
-                    // classifier.
+                    // The table's targets go through the letter rules too: a
+                    // medallion form would otherwise come out as U+0649, which is
+                    // not Persian and makes `normalize` non-idempotent.
                     for ch in replacement.chars() {
                         match self.classify_char(ch, false, false) {
                             CharAction::Keep(c) | CharAction::Replace(c) => b.push(c),
@@ -418,9 +417,9 @@ mod tests {
     #[test]
     fn an_ezafe_before_a_digit_or_latin_letter_stays() {
         let n = Normalizer::new(NormalizerConfig::default());
-        // The guard only looked for a Persian letter ahead, so a digit or Latin
-        // letter counted as a word boundary, and the space was consumed too:
-        // `خانه ی2` came back as `خانه۲`, one token that is not a word.
+        // A guard that only looks for a Persian letter ahead would treat a digit
+        // or Latin letter as a word boundary and consume the space too, turning
+        // `خانه ی2` into `خانه۲`, one token that is not a word.
         assert_eq!(n.normalize("خانه ی2").into_owned(), "خانه ی۲".to_string());
         assert_eq!(
             n.normalize("مدرسه یabc").into_owned(),
@@ -434,8 +433,8 @@ mod tests {
     #[test]
     fn presentation_forms_normalize_once() {
         let n = Normalizer::new(NormalizerConfig::default());
-        // The generated table's targets skipped the letter rules, so a medallion
-        // yeh came out as U+0649 and a second pass changed the string again.
+        // Without the letter rules on the table's targets, a medallion yeh comes
+        // out as U+0649 and a second pass changes the string again.
         for form in [
             "\u{FEF4}",
             "\u{FC09}",
@@ -483,9 +482,9 @@ mod tests {
     #[test]
     fn a_letter_plus_marks_ligature_decomposes() {
         // These decompose to a letter plus a combining mark (`ذٰ` is `ذ` with a
-        // superscript alef), so the generator's letter-only filter dropped them.
-        // `alphabet_char` covers some as a fallback, which hid the rest: `ﱜ`,
-        // `ﲐ` and `ﳙ` survived normalization verbatim.
+        // superscript alef), so a letter-only generator filter would drop them.
+        // `alphabet_char` covers some as a fallback, which would hide the rest:
+        // `ﱜ`, `ﲐ` and `ﳙ` would survive normalization verbatim.
         let normalizer = Normalizer::new(NormalizerConfig::default());
         for (form, letter) in [
             ("\u{FC5B}", "\u{0630}"),
@@ -508,9 +507,9 @@ mod tests {
     #[test]
     fn an_isolated_haraka_is_seen_by_strip_diacritics() {
         // `FE70`-`FE7F` decompose to a space or a tatweel plus a combining mark
-        // (`ﹰ` is " ً"). The generator's letter-only filter dropped all sixteen,
-        // so `strip_diacritics` never saw an isolated-form haraka and the form
-        // survived normalization verbatim.
+        // (`ﹰ` is " ً"). A letter-only generator filter would drop all sixteen,
+        // so `strip_diacritics` would never see an isolated-form haraka and the
+        // form would survive normalization verbatim.
         let stripping = Normalizer::new(NormalizerConfig::default());
         let keeping = Normalizer::new(NormalizerConfig {
             strip_diacritics: false,

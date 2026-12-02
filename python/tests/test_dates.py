@@ -1,10 +1,6 @@
-import io
-import json
 import unittest
-from contextlib import redirect_stdout
 
 from rishe import JalaliDate, parse_date
-from rishe.cli import main
 
 
 class DateTest(unittest.TestCase):
@@ -36,27 +32,6 @@ class DateTest(unittest.TestCase):
         assert date is not None
         self.assertEqual((date.year, date.month, date.day), (-61, 1, 1))
         self.assertEqual(date.to_gregorian(), (560, 3, 20))
-
-    def test_cli(self):
-        for argv in (["date", "۱۲ مرداد ۱۴۰۲"], ["date", "1402/05/12"]):
-            output = io.StringIO()
-            with redirect_stdout(output):
-                code = main(argv)
-            self.assertEqual(code, 0)
-            self.assertEqual(output.getvalue().strip(), "2023-08-03")
-
-        output = io.StringIO()
-        with redirect_stdout(output):
-            code = main(["date", "1402/05/12", "--json"])
-        self.assertEqual(code, 0)
-        self.assertEqual(
-            json.loads(output.getvalue()),
-            {
-                "jalali": {"year": 1402, "month": 5, "day": 12},
-                "gregorian": {"year": 2023, "month": 8, "day": 3},
-                "iso": "2023-08-03",
-            },
-        )
 
 
 if __name__ == "__main__":

@@ -105,7 +105,7 @@ The names are unchanged in `1.0.0`:
 | field | content |
 |---|---|
 | `normalized_text` | the input after normalization (the input itself when normalization is off) |
-| `formal_text` | detokenized formal text |
+| `formal_text` | normalized text with colloquial words respelled formally |
 | `sentences`, `tokens`, `lemmas` | sentence strings, tokens, one lemma per token |
 | `ezafe_markers` | one ezafe flag per token |
 

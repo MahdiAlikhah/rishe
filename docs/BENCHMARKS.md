@@ -37,11 +37,13 @@ Shekar; on PEYMA all three are close.
 
 | dataset | words | identity | Rishe | Hazm | Shekar |
 |---|---|---|---|---|---|
-| UD-Seraji | 16021 | 0.8354 | **0.9209** | 0.9048 | 0.8058 |
-| UD-PerDT | 24131 | 0.7857 | **0.9316** | 0.9009 | 0.8170 |
+| UD-Seraji | 16021 | 0.8354 | **0.9266** | 0.9048 | 0.8058 |
+| UD-PerDT | 24131 | 0.7857 | **0.9362** | 0.9009 | 0.8170 |
 
-Rishe is the best lemmatizer on both sets, ahead of Hazm by ~1.6 points on
-Seraji and ~3.1 on PerDT. Shekar's lemmas score below the identity baseline
+Rishe is the best lemmatizer on both sets, ahead of Hazm by ~2.2 points on
+Seraji and ~3.5 on PerDT. Releases 1.0.4–1.0.15 had lost about 1.9 points
+unnoticed; CI now runs `scripts/accuracy.py --check`, which fails if either
+Rishe score here drops. Shekar's lemmas score below the identity baseline
 on Seraji.
 
 ## Speed (ms per sentence, 1000 PerDT sentences)

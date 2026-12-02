@@ -47,7 +47,7 @@ impl Conjugation {
         let present_body = present.strip_prefix(preverb).unwrap_or(present);
 
         // No present stem in the source means no present paradigm; emitting the
-        // endings alone (`م`, `ی`, `د`) was worse than emitting nothing.
+        // endings alone (`م`, `ی`, `د`) would be worse than emitting nothing.
         let (present, negative_present, subjunctive) = if present.is_empty() {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
@@ -149,7 +149,8 @@ fn negated(preverb: &str, stem: &str) -> String {
 fn prefixed_stem(stem: &str, prefix: &str) -> String {
     if let Some(rest) = stem.strip_prefix('آ') {
         format!("{prefix}یا{rest}")
-    } else if let Some(rest) = stem.strip_prefix('ا') {
+    } else if let Some(rest) = stem.strip_prefix('ا').filter(|rest| !rest.starts_with('ی')) {
+        // `ایست` already carries the glide: `بایستم`, not `بییستم`.
         format!("{prefix}ی{rest}")
     } else {
         format!("{prefix}{stem}")

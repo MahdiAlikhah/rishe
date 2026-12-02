@@ -11,6 +11,9 @@ pub mod conjugation;
 pub mod dates;
 
 pub use dates::Jalali as JalaliDate;
+/// The `rishe` command line, run by the binary and the Python console script.
+#[cfg(feature = "hub")]
+pub mod cli;
 /// Joining tokens back into readable text.
 pub mod detokenizer;
 /// Read-only word and sentence embeddings from a memory-mapped vector file.
@@ -65,7 +68,6 @@ pub(crate) const MAX_NGRAM: usize = 10;
 
 use colloquial::{ColloquialConverter, ExpandedTokens};
 use conjugation::Conjugation;
-use detokenizer::Detokenizer;
 use ezafe::RuleBasedEzafe;
 use inflector::Inflector;
 use morphology::MorphologyEngine;
@@ -84,7 +86,7 @@ use tokenizer::{TokenKind, Tokenizer};
 pub struct ProcessedDoc {
     /// Input after normalization, or the input unchanged when normalization is off.
     pub normalized_text: String,
-    /// Detokenized formal text built from `tokens`.
+    /// `normalized_text` with each colloquial word replaced by its formal spelling.
     pub formal_text: String,
     /// Sentence strings; empty when the `sentences` stage is off.
     pub sentences: Vec<String>,
@@ -338,9 +340,9 @@ impl Pipeline {
         let mut tokens = Vec::with_capacity(raw_tokens.len() + 4);
         let mut lemmas = Vec::with_capacity(raw_tokens.len() + 4);
         // Byte spans of the words whose formal spelling differs, so `formal_text`
-        // can be built by replacing only those. Rebuilding it by re-spacing every
-        // token put a space after each `:`, `/`, `-` and `@`, so a URL or a time
-        // came back shredded even though `normalized_text` had it right.
+        // can be built by replacing only those. Re-spacing every token would put
+        // a space after each `:`, `/`, `-` and `@`, shredding a URL or a time that
+        // `normalized_text` has right.
         let mut replacements: Vec<(usize, usize, String)> = Vec::new();
 
         for tok in raw_tokens {
@@ -370,7 +372,7 @@ impl Pipeline {
                     }
                 }
                 // Record the respelling only when the text actually changed: a
-                // token that came back identical needs no replacement, and keeping
+                // token that is unchanged needs no replacement, and keeping
                 // the list short keeps the rebuild cheap.
                 let respelled = produced.join(" ");
                 if respelled != tok.text {
@@ -388,25 +390,19 @@ impl Pipeline {
         // Rebuild from the normalized text, replacing only the words that were
         // respelled. That keeps every URL, e-mail, time and code span intact,
         // which re-spacing all the tokens could not.
-        let formal_text = if opts.formalize && !replacements.is_empty() {
-            let mut out = String::with_capacity(norm_cow.len() + 16);
-            let mut at = 0usize;
-            for (start, end, replacement) in &replacements {
-                out.push_str(&norm_cow[at..*start]);
-                out.push_str(replacement);
-                at = *end;
-            }
-            out.push_str(&norm_cow[at..]);
-            out
-        } else if opts.formalize {
-            norm_cow.to_string()
-        } else {
-            Detokenizer::detokenize(&tokens)
-        };
+        // With `formalize` off nothing is respelled, so this is the normalized text.
+        let mut formal_text = String::with_capacity(norm_cow.len() + 16);
+        let mut at = 0usize;
+        for (start, end, replacement) in &replacements {
+            formal_text.push_str(&norm_cow[at..*start]);
+            formal_text.push_str(replacement);
+            at = *end;
+        }
+        formal_text.push_str(&norm_cow[at..]);
         let sentences = if opts.sentences {
             // Split the normalized text, not `formal_text`: the detokenizer
             // joins tokens with spaces, so newlines are gone by then and
-            // "a\nb" came back as one sentence.
+            // "a\nb" would be one sentence.
             SentenceSplitter::split(norm_cow.as_ref())
                 .into_iter()
                 .map(str::to_owned)
@@ -532,12 +528,11 @@ impl Pipeline {
     /// Normalize then correct unknown words of three or more characters.
     pub fn spell_correct(&self, text: &str) -> String {
         // Per line: `detokenize` joins tokens with spaces, so correcting a whole
-        // paragraph collapsed every line break into one space and turned a
-        // multi-line document into a single run-on line.
+        // paragraph would collapse every line break into one space.
         //
-        // Split on `\n` only. Testing for `\r` here recursed forever on a lone
-        // mid-string `\r` (`a\rb`): the split produced one line, `\r` survived
-        // as a non-suffix, and the recursive call saw the same input again.
+        // Split on `\n` only. Testing for `\r` here would recurse forever on a lone
+        // mid-string `\r` (`a\rb`): the split yields one line, `\r` survives
+        // as a non-suffix, and the recursive call sees the same input again.
         if !text.contains('\n') {
             let normalized = self.normalizer.normalize(text);
             return self.spell.correct(&normalized);
@@ -1369,8 +1364,8 @@ mod py_bindings {
         #[pyo3(signature = (path, task=None))]
         pub fn py_new(py: Python<'_>, path: PathBuf, task: Option<&str>) -> PyResult<Self> {
             // `docs/API_CONVENTIONS.md` promises FileNotFoundError for a missing
-            // pack; a missing directory used to be a ValueError like any other
-            // bad pack, so `except FileNotFoundError` never fired.
+            // pack, so a missing directory is not a ValueError like any other
+            // bad pack.
             if !path.is_dir() {
                 return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
                     "no such model pack directory: {}",
@@ -1501,6 +1496,19 @@ mod py_bindings {
         m.add_class::<models::Entity>()?;
         #[cfg(feature = "models")]
         m.add_class::<models::Dependency>()?;
+        #[cfg(feature = "hub")]
+        {
+            use crate::hub::py::*;
+            m.add_function(wrap_pyfunction!(_hub_registry, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_cache_dir, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_pull, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_cached, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_info, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_remove, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_unlock, m)?)?;
+            m.add_function(wrap_pyfunction!(_hub_verify, m)?)?;
+            m.add_function(wrap_pyfunction!(_run_cli, m)?)?;
+        }
         Ok(())
     }
 }
@@ -1542,6 +1550,10 @@ mod tests {
         assert_eq!(lemma("همهٔ"), "همه");
         assert_eq!(lemma("اخیراً"), "اخیراً");
         assert_eq!(lemma("20"), "20");
+        // Broken plurals map to their singular; a lexicon cleanup once turned
+        // these rows into identities.
+        assert_eq!(lemma("کتب"), "کتاب");
+        assert_eq!(lemma("قوانین"), "قانون");
     }
 
     #[test]
@@ -1551,12 +1563,16 @@ mod tests {
         assert_eq!(nlp.stem("خانه‌هایی"), "خانه");
         assert_eq!(nlp.stem("می‌روم"), "رفت");
         assert_eq!(nlp.stem("تنها"), "تنها");
+        // Spaceless plurals reduce to the singular, not their own lemmas.
+        assert_eq!(nlp.stem("کتابها"), "کتاب");
+        assert_eq!(nlp.morphology.lemmatize("کتابهای"), "کتاب");
+        assert_eq!(nlp.morphology.lemmatize("بعدها"), "بعدها");
     }
 
     #[test]
     fn verb_forms_do_not_stem_to_a_prefix_plus_a_clitic() {
-        // The attached-suffix loop used to run on verbs too: `کردیم` became the
-        // noun `کردی` + `م`, and `رفت` became `رف` + `ت`, although `رف` is not
+        // The attached-suffix loop must not run on verbs: it would turn `کردیم` into
+        // the noun `کردی` + `م`, and `رفت` into `رف` + `ت`, although `رف` is not
         // a word. A word that lemmatizes to a known verb keeps its verb lemma.
         let nlp = Pipeline::create(true, true, true);
         assert_eq!(nlp.stem("کردیم"), "کرد");
@@ -1586,11 +1602,11 @@ mod tests {
 
     #[test]
     fn a_preverb_does_not_cut_a_verb_a_suffix_or_a_superlative() {
-        // The preverb reading ran before the verb guard, so it took the whole
-        // token: 445 of the 7,208 shipped verb forms were cut. A known noun plus a
+        // The verb guard must run before the preverb reading, or the preverb takes
+        // the whole token and cuts known verb forms. A known noun plus a
         // plural suffix has a real morpheme boundary and must beat the preverb
-        // guess too, and `ترین` was missing from the suffix table so `بزرگترین`
-        // split as `بزرگتر` + `ین`.
+        // guess too, and `ترین` must be in the suffix table so `بزرگترین`
+        // does not split as `بزرگتر` + `ین`.
         let nlp = Pipeline::create(true, true, true);
         for word in ["بردم", "بازگشتم", "فروختم"] {
             assert_eq!(nlp.split_token(word), [word], "{word:?} must stay whole");
@@ -1618,18 +1634,46 @@ mod tests {
 
     #[test]
     fn the_copula_lemmatizes_like_its_other_persons() {
-        // `است`/`نیست` were identity rows in the noun lexicon that shadowed the
-        // verb table, so only the persons spelled without them reduced to `بود`.
+        // Every person of `هست`/`نیست` shares one lemma, `هست`, as in UD and
+        // Hazm; `است` is its own. Some persons once reduced to `بود` and others
+        // stayed bare.
         let nlp = Pipeline::create(true, true, true);
-        for word in ["است", "نیست", "هست", "هستم", "هستید", "هستند"] {
-            assert_eq!(nlp.morphology.lemmatize(word), "بود", "{word:?}");
+        for word in ["نیست", "هست", "هستم", "هستید", "هستند", "نیستند"] {
+            assert_eq!(nlp.morphology.lemmatize(word), "هست", "{word:?}");
+        }
+        assert_eq!(nlp.morphology.lemmatize("است"), "است");
+        // Not a copula: `هسته` + `‌ای` is the noun "nuclear".
+        assert_eq!(nlp.morphology.lemmatize("هسته\u{200C}ای"), "هسته");
+    }
+
+    #[test]
+    fn a_homograph_takes_the_more_common_verb() {
+        let nlp = Pipeline::create(true, true, true);
+        for (word, lemma) in [
+            ("می\u{200C}کند", "کرد"),
+            ("نکند", "کرد"),
+            ("بکند", "کرد"),
+            ("ببرید", "برد"),
+            ("می\u{200C}مانید", "ماند"),
+            ("باشید", "بود"),
+            ("نشوی", "شد"),
+            // The whole stem still wins where it is the common verb.
+            ("خوابید", "خوابید"),
+            ("کشید", "کشید"),
+            ("ترساند", "ترساند"),
+            // A perfect ending needs a past stem, not a present one.
+            ("رسانه\u{200C}ای", "رسانه"),
+            ("اندیشه\u{200C}ای", "اندیشه"),
+            ("رفته\u{200C}اند", "رفت"),
+        ] {
+            assert_eq!(nlp.morphology.lemmatize(word), lemma, "{word:?}");
         }
     }
 
     #[test]
     fn perfect_first_and_second_person_reduce_to_the_verb() {
-        // These matched a possessive clitic before the verb reading ran: 1sg/2sg
-        // came back as the participle, while 3pl already reduced to the stem.
+        // Without the verb reading running first, these match a possessive clitic
+        // and 1sg/2sg reduce to the participle instead of the stem.
         let nlp = Pipeline::create(true, true, true);
         let lemma = |word: &str| nlp.morphology.lemmatize(word).into_owned();
         assert_eq!(lemma("رفته‌ام"), "رفت");
@@ -1686,7 +1730,7 @@ mod tests {
         let forms = nlp.conjugate("برگشت").expect("برگشت is a known verb");
         // The preverb leads and the imperfective marker attaches to the stem:
         // `برمی‌گردم`, not `می‌برگردم`. The normalizer folds `بر می‌گردم` to the
-        // same string, so the two features now agree about one word.
+        // same string, so the two features agree about one word.
         for form in [
             "برمی\u{200C}گردم",
             "برنمی\u{200C}گردم",
@@ -1741,7 +1785,7 @@ mod tests {
             "یافت",
             "یابید is a form of یافت, not a lemma of its own"
         );
-        // The real verbs they were confused with still work, both directions.
+        // The real verbs that look similar still work, both directions.
         for (form, lemma) in [
             ("می\u{200C}گذرم", "گذشت"),
             ("می\u{200C}شنوم", "شنید"),
@@ -1815,8 +1859,8 @@ mod tests {
         assert_eq!(nlp.spell_correct("a\n\nb"), "a\n\nb");
         assert_eq!(nlp.spell_correct("سلام\r\nدنیا"), "سلام\r\nدنیا");
         // A lone `\r` that is not a line ending must not recurse forever. The
-        // guard used to test for `\r` while the split was on `\n`, so `a\rb`
-        // called itself with the identical input until the stack overflowed.
+        // guard must test for `\n`, the split character; testing `\r` would make
+        // `a\rb` call itself with the identical input until the stack overflows.
         // The normalizer turns it into a space, which is the documented rule.
         assert_eq!(nlp.spell_correct("a\rb"), "a b");
         assert_eq!(nlp.spell_correct("\rآ"), "آ");
@@ -1900,10 +1944,9 @@ mod tests {
 
     #[test]
     fn formal_text_keeps_the_spans_normalize_preserved() {
-        // `formal_text` was detached from every token by the detokenizer, which put
-        // a space after each `:`, `/`, `-` and `@`: a URL came back as
-        // `https: / / a. b`, an e-mail as `info @ a. com`, a time as `۱۲: ۳۰`.
-        // Only the words that are actually respelled are replaced now, so the rest
+        // The detokenizer puts a space after each `:`, `/`, `-` and `@` (a URL
+        // becomes `https: / / a. b`, an e-mail `info @ a. com`, a time `۱۲: ۳۰`),
+        // so only the words that are actually respelled are replaced and the rest
         // of the text stays as `normalized_text` has it.
         let nlp = Pipeline::create(true, true, true);
         let formal = |text: &str| nlp.process(text).formal_text;
@@ -1924,6 +1967,13 @@ mod tests {
             formal("بهم گفت https://a.b/x-y بالاست"),
             "به من گفت https://a.b/x-y بالا است"
         );
+        // With `formalize` off the text must not come from the detokenizer either.
+        let opts = ProcessOptions {
+            formalize: false,
+            ..ProcessOptions::default()
+        };
+        let doc = nlp.process_with("https://a.com/x\n12:30", &opts);
+        assert_eq!(doc.formal_text, doc.normalized_text);
     }
 
     #[test]
@@ -1977,8 +2027,8 @@ mod tests {
     #[cfg(feature = "models")]
     #[test]
     fn load_pack_accepts_a_plain_path() {
-        // `to_string_lossy` replaced a non-UTF-8 path with U+FFFD before the
-        // loader could open it; the signature now takes any `Path`.
+        // The signature takes any `Path`, since `to_string_lossy` would replace a
+        // non-UTF-8 path with U+FFFD before the loader could open it.
         let mut nlp = Pipeline::create(true, true, true);
         let error = nlp
             .load_pack("pos", std::path::Path::new("missing-pack-dir"))
@@ -1988,8 +2038,8 @@ mod tests {
 
     #[test]
     fn a_clitic_form_is_not_a_noun_stem() {
-        // `بهمین` ("to this") came back as `بهم` + `ین`, because `بهم` is a clitic
-        // key the lexicon happens to list and the attached-suffix loop accepted it
+        // `بهمین` ("to this") must not split as `بهم` + `ین`: `بهم` is a clitic
+        // key the lexicon lists, which the attached-suffix loop would accept
         // as a stem. A clitic form is never a noun stem.
         let nlp = Pipeline::create(true, true, true);
         assert_eq!(nlp.split_token("بهمین"), ["بهمین"]);
@@ -2051,7 +2101,7 @@ mod tests {
         assert_eq!(nlp.tokenize_char_spans(text), expected);
 
         // The walk assumes the tokenizer hands back rising, char-aligned byte
-        // offsets: it slices 	ext[byte_end..token.start], which panics on a
+        // offsets: it slices `text[byte_end..token.start]`, which panics on a
         // repeat, a reversal or a mid-character index. Random-ish input over the
         // characters that tokenize specially is the cheap way to hold that.
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -2082,6 +2132,40 @@ mod tests {
     }
 
     #[test]
+    fn formalizing_keeps_every_word_and_its_meaning() {
+        // These table rows dropped `را`/`کار`/`هم`, or swapped the meaning
+        // (`سیا` -> `سیاه`, `می‌شستم` -> `می‌نشستم`).
+        let nlp = Pipeline::create(true, true, true);
+        for (text, kept) in [
+            ("آنرا دیدم", "آنرا "),
+            ("سازمان سیا", " سیا"),
+            ("می\u{200C}شستم لباس", "می\u{200C}شستم "),
+            ("بازم اومد", "بازم "),
+        ] {
+            let formal = nlp.process(text).formal_text;
+            assert!(
+                formal.contains(kept) && !formal.contains("سیاه"),
+                "{text:?} became {formal:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn present_stems_and_the_ey_glide_are_right() {
+        let nlp = Pipeline::create(true, true, true);
+        let first = |verb: &str| {
+            let f = nlp.conjugate(verb).expect("known verb");
+            [f.present, f.subjunctive, f.negative_past].map(|forms| forms[0].clone())
+        };
+        assert_eq!(first("ایستاد"), ["می\u{200C}ایستم", "بایستم", "نایستادم"]);
+        assert_eq!(first("دوخت"), ["می\u{200C}دوزم", "بدوزم", "ندوختم"]);
+        assert_eq!(first("زیست"), ["می\u{200C}زیم", "بزیم", "نزیستم"]);
+        assert_eq!(first("کشید"), ["می\u{200C}کشم", "بکشم", "نکشیدم"]);
+        assert_eq!(first("گذاشت"), ["می\u{200C}گذارم", "بگذارم", "نگذاشتم"]);
+        assert_eq!(first("کند"), ["می\u{200C}کنم", "بکنم", "نکندم"]);
+    }
+
+    #[test]
     fn test_lemmatize_verb() {
         let nlp = Pipeline::create(true, true, true);
         assert_eq!(
@@ -2093,8 +2177,8 @@ mod tests {
 
     #[test]
     fn a_noun_ending_in_heh_keeps_its_own_lemma() {
-        // The participle heuristic accepted any verb stem, so `شماره` (`شمار`)
-        // and `کافه` (`کاف`) were read as participles and turned into the
+        // Accepting any verb stem as a participle would read `شماره` (`شمار`)
+        // and `کافه` (`کاف`) as participles and turn them into the
         // unrelated past stems `شمرد`/`کافت`. A participle is PAST stem + `ه`.
         let nlp = Pipeline::create(true, true, true);
         let lemma = |word: &str| {
@@ -2148,9 +2232,8 @@ mod tests {
 
     #[test]
     fn process_keeps_newline_sentence_boundaries() {
-        // Sentences used to be split from the detokenized text, where the
-        // detokenizer had already turned newlines into spaces, so this was one
-        // sentence instead of two.
+        // Sentences are split before detokenizing, which turns newlines into
+        // spaces; otherwise this would be one sentence instead of two.
         let nlp = Pipeline::create(true, true, true);
         let text = "سطر اول\nسطر دوم";
         let doc = nlp.process(text);
@@ -2209,9 +2292,9 @@ mod tests {
             .iter()
             .map(|name| name.to_string())
             .collect();
-        // The default chain used to delete the placeholders it had just written:
-        // `html` read `<URL>` as a tag, `non_persian`/`punctuation` ate its
-        // letters, so the same text came back empty after masking.
+        // The default chain must not delete the placeholders it just wrote:
+        // `html` would read `<URL>` as a tag and `non_persian`/`punctuation` would
+        // eat its letters, leaving the text empty after masking.
         assert_eq!(
             nlp.mask("به https://a.b و info@a.co برو", &default, None)
                 .unwrap(),
@@ -2245,8 +2328,8 @@ mod tests {
     #[test]
     fn presentation_forms_reach_the_lexicon() {
         // Persian from a PDF arrives in Arabic presentation forms, so the
-        // default normalizer used to hand the tokenizer letters no lexicon or
-        // lemma table could match.
+        // default normalizer must fold them, or the tokenizer gets letters no
+        // lexicon or lemma table can match.
         let nlp = Pipeline::create(true, true, true);
         let book = "\u{FED9}\u{FE95}\u{FE8D}\u{FE8F} \u{FEA5}\u{FEED}\u{FE8F}";
         assert_eq!(nlp.normalize_with(book, &[]).unwrap(), "کتاب خوب");

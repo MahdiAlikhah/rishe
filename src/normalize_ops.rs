@@ -1,5 +1,6 @@
 use crate::inflector::Inflector;
 use crate::morphology::{MorphologyEngine, SHARED_VERBAL_PREFIXES};
+use crate::word_tokenizer::is_plain_digit;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
@@ -72,7 +73,6 @@ const PERFECT_SUFFIXES: &[&str] = &[
     "\u{200C}ایم",
     "\u{200C}اید",
     "\u{200C}اند",
-    " است",
     "\u{200C}است",
 ];
 const VERB_PERSON_ENDINGS: &[&str] = &["م", "ی", "د", "یم", "ید", "ند"];
@@ -307,9 +307,9 @@ pub fn digits(input: &str) -> Cow<'_, str> {
 /// Whether `ch` is a digit this crate normalizes to a Persian digit.
 ///
 /// `DIGIT_GROUPS` lists the Persian digits as targets but not as sources, so both
-/// halves are needed: the masker used to check only ASCII, Persian and
-/// Arabic-Indic, so `②`, `²`, `𝟚` and `１２３` stayed in the text while `normalize`
-/// turned them into digits — a leak, because masking is the redaction path.
+/// halves are needed: checking only ASCII, Persian and Arabic-Indic would leave
+/// `②`, `²`, `𝟚` and `１２３` in the text while `normalize` turns them into
+/// digits — a leak, because masking is the redaction path.
 ///
 /// `pub(crate)`, not `pub`: only the masker asks, and widening the frozen surface
 /// would cost a minor version for a helper.
@@ -321,11 +321,36 @@ pub(crate) fn is_digit(ch: char) -> bool {
 }
 
 /// Map punctuation variants to Persian punctuation.
+///
+/// An ASCII `,` or `?` inside a number or URL (`۱,۲۳۴`, `/?q=1`) is left alone:
+/// only the one that ends or splits Persian prose is mapped.
 pub fn punctuation(input: &str) -> Cow<'_, str> {
-    mapped(
-        input,
-        PUNCTUATION_TABLE.get_or_init(|| table(PUNCTUATION_GROUPS)),
-    )
+    let table = PUNCTUATION_TABLE.get_or_init(|| table(PUNCTUATION_GROUPS));
+    if !input.contains([',', '?']) {
+        return mapped(input, table);
+    }
+    let mut out = String::with_capacity(input.len() + 8);
+    let mut prev = None;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match table.get(&ch) {
+            Some(rep) if !inside_code(ch, prev, chars.peek().copied()) => out.push_str(rep),
+            _ => out.push(ch),
+        }
+        prev = Some(ch);
+    }
+    if out == input {
+        Cow::Borrowed(input)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+fn inside_code(ch: char, prev: Option<char>, next: Option<char>) -> bool {
+    let persian_letter = |c: char| ('\u{600}'..='\u{6FF}').contains(&c) && c.is_alphabetic();
+    matches!(ch, ',' | '?')
+        && prev.is_some_and(|p| !p.is_whitespace() && !persian_letter(p))
+        && next.is_some_and(|n| n.is_ascii_alphanumeric() || n.is_numeric())
 }
 
 /// Normalize the word-final `ه‌ی`/`ه ی` ending to the given style.
@@ -353,7 +378,7 @@ pub fn ya(input: &str, style: YaStyle) -> Cow<'_, str> {
 /// Truncate runs of a letter to two, strip kashida and trim the result.
 ///
 /// Only letters: `...` is an ellipsis and `!!!` is emphasis, not a repeated
-/// character, and digits/whitespace were already exempt.
+/// character; digits and whitespace are exempt.
 pub fn repeated_letters(input: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(input.len());
     let mut prev: Option<char> = None;
@@ -379,9 +404,9 @@ pub fn repeated_letters(input: &str) -> Cow<'_, str> {
     }
 
     // Collapsing a run is this stage's job; trimming leading/trailing space is
-    // not, and it silently changed text the caller passed through untouched — and
-    // it also made the "nothing changed" fast path unreachable whenever the input
-    // had a space at either end.
+    // not: it would silently change text the caller passed through untouched, and
+    // it would make the "nothing changed" fast path unreachable whenever the input
+    // has a space at either end.
     if !changed {
         return Cow::Borrowed(input);
     }
@@ -440,8 +465,8 @@ pub fn orthographic_spacing(input: &str) -> Cow<'_, str> {
         }
     }
 
-    // The first pass already collapses horizontal whitespace, so the extra
-    // `collapse_horizontal` pass only copied the string again. Each later step is
+    // The first pass already collapses horizontal whitespace, so no separate
+    // `collapse_horizontal` pass is needed. Each later step is
     // skipped when it cannot change anything, and the input is borrowed when the
     // result equals it.
     let mut out = if laid_out.contains("هها") {
@@ -592,9 +617,9 @@ fn replace_at_word_end<'a>(input: &'a str, needle: &str, replacement: &str) -> C
 
     for (idx, _) in input.match_indices(needle) {
         let after = idx + needle.len();
-        // Punctuation ends a word too: `خانه‌ی.` used to stay unconverted while
-        // `خانه‌ی ما` became `خانۀ ما`, so the same word got two spellings
-        // depending on what followed it.
+        // Punctuation ends a word too: otherwise `خانه‌ی.` would stay unconverted
+        // while `خانه‌ی ما` becomes `خانۀ ما`, giving the same word two spellings
+        // depending on what follows it.
         let boundary = after == input.len()
             || input[after..]
                 .chars()
@@ -716,8 +741,8 @@ fn insert_space_before_openers(chars: Vec<char>) -> Vec<char> {
     let mut out = Vec::with_capacity(chars.len() + 8);
     for ch in chars {
         // A run of openers is one bracket pair (`((ب))`), so it opens with one
-        // space, not one per character: `((ب))` became `( (ب))`, which no longer
-        // matches the text it came from.
+        // space, not one per character: `( (ب))` would no longer match the text
+        // it came from.
         let after_opener = out.last().is_some_and(|c: &char| OPENER_PUNCT.contains(*c));
         if OPENER_PUNCT.contains(ch)
             && !after_opener
@@ -732,8 +757,8 @@ fn insert_space_before_openers(chars: Vec<char>) -> Vec<char> {
 
 /// Indices that sit inside a token spacing must not split.
 ///
-/// A URL, a path or a file name is one token: `https://rishe.example/docs` became
-/// `https: //rishe. example/docs`, which no reader or parser accepts. Spacing
+/// A URL, a path or a file name is one token: splitting `https://rishe.example/docs`
+/// into `https: //rishe. example/docs` gives text no reader or parser accepts. Spacing
 /// belongs between words, so every index of such a token is marked.
 fn unsplittable_tokens(chars: &[char]) -> Vec<bool> {
     let mut protected = vec![false; chars.len()];
@@ -766,12 +791,6 @@ fn unsplittable_tokens(chars: &[char]) -> Vec<bool> {
     protected
 }
 
-fn is_digit_char(ch: char) -> bool {
-    // ASCII, Persian and Arabic-Indic digits. A local range check keeps this
-    // module free of a dependency on `maskers`.
-    ch.is_ascii_digit() || matches!(ch as u32, 0x06F0..=0x06F9 | 0x0660..=0x0669)
-}
-
 fn insert_space_after_singles(chars: Vec<char>) -> Vec<char> {
     // `3.14`, `12:30` and `v1.0.4` read as one value, so a `.`/`:` between two
     // digits is not a word boundary. Digits on both sides is the whole test: a
@@ -780,9 +799,9 @@ fn insert_space_after_singles(chars: Vec<char>) -> Vec<char> {
     let mut out = Vec::with_capacity(chars.len() + 8);
     for (i, ch) in chars.iter().copied().enumerate() {
         out.push(ch);
-        // A leading `،`/`…` separates from the word after it like any other. It
-        // was exempt at index 0, so `، دنیا` became `،دنیا` — the punctuation was
-        // glued to the next word, the opposite of the rule this stage enforces.
+        // A leading `،`/`…` separates from the word after it like any other.
+        // Exempting index 0 would turn `، دنیا` into `،دنیا`, gluing the
+        // punctuation to the next word, the opposite of this stage's rule.
         if SINGLE_PUNCT.contains(ch) || CLOSER_PUNCT.contains(ch) {
             if unsplittable.get(i).copied().unwrap_or(false) {
                 continue;
@@ -791,8 +810,8 @@ fn insert_space_after_singles(chars: Vec<char>) -> Vec<char> {
                 let inside_number = i
                     .checked_sub(1)
                     .and_then(|j| chars.get(j).copied())
-                    .is_some_and(is_digit_char)
-                    && is_digit_char(next);
+                    .is_some_and(is_plain_digit)
+                    && is_plain_digit(next);
                 if !inside_number
                     && !next.is_whitespace()
                     && next != ZWNJ
@@ -1035,7 +1054,7 @@ fn join_attached_morph_suffixes<'a>(input: &'a str, morph: &MorphologyEngine) ->
             }
             // Only a `ه`-initial suffix or a comparative is unambiguous enough to
             // re-spell an unknown word: `معانات`/`معافات` end in `ات` with a known
-            // noun stem and used to be split into `معان‌ات`/`معاف‌ات`.
+            // noun stem and must not be split into `معان‌ات`/`معاف‌ات`.
             if !suffix.starts_with('ه') && !matches!(*suffix, "تر" | "تری" | "ترین") {
                 continue;
             }
@@ -1199,6 +1218,14 @@ fn join_mi_tokens<'a>(input: &'a str, morph: &MorphologyEngine) -> Cow<'a, str> 
 }
 
 fn is_verb_form(form: &str, morph: &MorphologyEngine) -> bool {
+    is_verb_form_within(form, morph, MAX_STACKED_PREVERBS)
+}
+
+/// Real verbs stack at most two preverbs; the cap keeps a hostile run like
+/// `دردردر…` from recursing once per prefix and overflowing the stack.
+const MAX_STACKED_PREVERBS: u8 = 3;
+
+fn is_verb_form_within(form: &str, morph: &MorphologyEngine, preverbs_left: u8) -> bool {
     if perfect_form_valid(form, morph) {
         return true;
     }
@@ -1207,10 +1234,11 @@ fn is_verb_form(form: &str, morph: &MorphologyEngine) -> bool {
         .iter()
         .copied()
         .chain(["به‌در", "دربر"])
+        .filter(|_| preverbs_left > 0)
     {
         if let Some(rest) = form.strip_prefix(prefix) {
             let rest = rest.strip_prefix(ZWNJ).unwrap_or(rest);
-            if rest.len() < form.len() && is_verb_form(rest, morph) {
+            if rest.len() < form.len() && is_verb_form_within(rest, morph, preverbs_left - 1) {
                 return true;
             }
         }
@@ -1257,35 +1285,7 @@ fn perfect_form_valid(form: &str, morph: &MorphologyEngine) -> bool {
 }
 
 fn fix_ast_spacing(input: &str) -> Cow<'_, str> {
-    let needle = "ه\u{200C}است";
-    if !input.contains(needle) {
-        return Cow::Borrowed(input);
-    }
-
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    for (idx, _) in input.match_indices(needle) {
-        let after = idx + needle.len();
-        let boundary = after == input.len()
-            || input[after..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_whitespace() || is_punctuation(c));
-        if boundary {
-            let b = out.get_or_insert_with(|| String::with_capacity(input.len() + 4));
-            b.push_str(&input[last..idx]);
-            b.push_str("ه است");
-            last = after;
-        }
-    }
-
-    match out {
-        Some(mut b) => {
-            b.push_str(&input[last..]);
-            Cow::Owned(b)
-        }
-        None => Cow::Borrowed(input),
-    }
+    replace_at_word_end(input, "ه\u{200C}است", "ه است")
 }
 
 const ALPHABET_GROUPS: &[(&str, &str)] = &[
@@ -1414,9 +1414,8 @@ mod tests {
     #[test]
     fn digits_normalizes_all_digit_sets() {
         assert_eq!(digits("1𝟮3٤٥⓺"), "۱۲۳۴۵۶");
-        // The hand-written rows listed some mathematical variants but not others
-        // (`𝟚` yes, `𝟛` no) and had no fullwidth or subscript digits at all, so
-        // `1` was not the only ASCII digit reaching the table.
+        // Every mathematical variant (`𝟚` and `𝟛` alike) plus fullwidth and
+        // subscript digits must reach the table, not just `1`.
         assert_eq!(digits("１２３"), "۱۲۳");
         assert_eq!(digits("₀₁₂"), "۰۱۲");
         assert_eq!(digits("𝟑𝟛𝟥𝟯𝟹"), "۳۳۳۳۳");
@@ -1448,8 +1447,8 @@ mod tests {
     fn punctuation_maps_symbols() {
         assert_eq!(punctuation("چیست?"), "چیست؟");
         assert_eq!(punctuation("⁉"), "!؟");
-        // `❓` is the black partner of `❔`; its table slot held U+FFFD, so it
-        // passed through while every other question ornament was rewritten.
+        // `❓` is the black partner of `❔` and maps to `؟` like every other
+        // question ornament.
         assert_eq!(punctuation("❓"), "؟");
         assert_eq!(punctuation("❔❓?"), "؟؟؟");
         // A replacement character is not punctuation anyone typed on purpose.
@@ -1460,7 +1459,7 @@ mod tests {
     fn tables_leave_letters_and_marks_alone() {
         // A skin tone modifier, a pharyngeal and a glottal stop are not
         // question marks; dotless i, Armenian sheh and Georgian vini are not
-        // digits. Each used to be rewritten into one.
+        // digits. Guards against rewriting any of them into one.
         for ch in [
             '\u{0295}',
             '\u{0294}',
@@ -1476,6 +1475,13 @@ mod tests {
         }
         // The real mappings still happen.
         assert_eq!(punctuation("👍🏻؟"), "👍🏻؟");
+        for code in ["۱,۲۳۴", "1,234", "http://a.com/?q=1"] {
+            assert_eq!(punctuation(code), code);
+        }
+        assert_eq!(
+            punctuation("سال ۲۰۲۰?بله, خوب; نه"),
+            "سال ۲۰۲۰؟بله، خوب؛ نه"
+        );
         assert_eq!(digits("1١①"), "۱۱۱");
     }
 
@@ -1491,7 +1497,7 @@ mod tests {
     #[test]
     fn orthographic_spacing_keeps_compound_zwnj() {
         // A ZWNJ after a non-joining letter is the only separator in a compound;
-        // deleting it turned shipped words into spellings the lexicon lacks.
+        // without it, shipped words become spellings the lexicon lacks.
         assert_eq!(orthographic_spacing("آذر\u{200C}ماه"), "آذر\u{200C}ماه");
         assert_eq!(orthographic_spacing("نماز\u{200C}جمعه"), "نماز\u{200C}جمعه");
         assert_eq!(
@@ -1502,8 +1508,8 @@ mod tests {
 
     #[test]
     fn other_scripts_are_not_rewritten() {
-        // Hebrew pe, Canadian syllabics, Hangul and CJK lookalikes used to be
-        // mapped to Persian letters, digits and punctuation.
+        // Hebrew pe, Canadian syllabics, Hangul and CJK lookalikes must not be
+        // mapped to Persian letters, digits or punctuation.
         assert_eq!(alphabet("\u{05E4}"), "\u{05E4}");
         assert_eq!(digits("\u{14BF}"), "\u{14BF}");
         for ch in ['\u{3161}', '\u{4E00}', '\u{30FC}'] {
@@ -1531,12 +1537,12 @@ mod tests {
 
     #[test]
     fn spacing_is_idempotent_and_does_not_split_a_bracket_pair() {
-        // `خوب؟‌ها` gained a space between `؟` and the ZWNJ on the first pass and
-        // lost the ZWNJ on the second, so the stage was not idempotent.
+        // Without care, `خوب؟‌ها` gains a space between `؟` and the ZWNJ on the
+        // first pass and loses the ZWNJ on the second: the stage must be idempotent.
         let once = punctuation_spacing("خوب؟\u{200C}ها");
         assert_eq!(once, "خوب؟\u{200C}ها");
         assert_eq!(punctuation_spacing(once.as_ref()), once.as_ref());
-        // A run of openers opens once: `((ب))` was `( (ب))`.
+        // A run of openers opens once: `((ب))` must not become `( (ب))`.
         assert_eq!(punctuation_spacing("((ب))"), "((ب))");
         assert_eq!(punctuation_spacing("سلام(ب)"), "سلام (ب)");
     }
@@ -1544,7 +1550,7 @@ mod tests {
     #[test]
     fn repeated_letters_does_not_trim_the_edges() {
         // Collapsing a run is this stage's job; trimming leading/trailing space is
-        // not, and it silently changed text the caller passed through untouched.
+        // not: trimming would silently change text the caller passed through untouched.
         assert_eq!(repeated_letters("  سسسلام  "), "  سسلام  ");
         assert_eq!(repeated_letters("سلامممم"), "سلامم");
         assert_eq!(repeated_letters("سلام"), "سلام");
@@ -1567,8 +1573,8 @@ mod tests {
         assert_eq!(ya("خانه‌یی", YaStyle::Standard), "خانه‌یی");
         assert_eq!(ya("خانه‌ی", YaStyle::Standard), "خانۀ");
         // Punctuation ends a word as well as a space, so the ending is converted
-        // before a full stop too; it used to stay خانه‌ی. while خانه‌ی ما
-        // became خانۀ ما.
+        // before a full stop too; otherwise خانه‌ی. stays while خانه‌ی ما
+        // becomes خانۀ ما.
         assert_eq!(ya("خانه‌ی.", YaStyle::Standard), "خانۀ.");
         assert_eq!(ya("خانه‌ی،", YaStyle::Standard), "خانۀ،");
         assert_eq!(ya("خانۀ.", YaStyle::Joda), "خانه‌ی.");
@@ -1613,8 +1619,8 @@ mod tests {
         assert_eq!(punctuation_spacing("سلام(دنیا)"), "سلام (دنیا)");
         assert_eq!(punctuation_spacing("سلام ، دنیا ."), "سلام، دنیا.");
         assert_eq!(punctuation_spacing("است!نوشته"), "است! نوشته");
-        // Punctuation at the very start of the text separated from the word after
-        // it too; it used to be exempt, so ، دنیا came back as ،دنیا.
+        // Punctuation at the very start of the text separates from the word after
+        // it too; exempting it would turn ، دنیا into ،دنیا.
         assert_eq!(punctuation_spacing("، دنیا"), "، دنیا");
         assert_eq!(punctuation_spacing("… و بعد"), "… و بعد");
     }
@@ -1622,7 +1628,7 @@ mod tests {
     #[test]
     fn punctuation_spacing_does_not_split_numbers_or_urls() {
         // A `.`/`:` between digits, or a URL, is not a word boundary. Splitting
-        // these turned `3.14` into `3. 14` and a real link into
+        // these would turn `3.14` into `3. 14` and a real link into
         // `https: //rishe. example/docs`.
         for text in [
             "3.14",
@@ -1658,9 +1664,9 @@ mod tests {
 
     #[test]
     fn a_space_before_a_carriage_return_is_idempotent() {
-        // The CR branch pushed a newline without stripping the space the run
-        // before it emitted, so one pass produced `"a \nb"` and the second
-        // produced `"a\nb"`: normalizing an already-normalized field differed.
+        // The CR branch must strip the space the run before it emitted; otherwise
+        // one pass produces `"a \nb"` and the second `"a\nb"`, so normalizing an
+        // already-normalized field would differ.
         for text in ["a \rb", "خط اول \rخط دوم", "a\n\n\rb", "a \r\rb"] {
             let once = orthographic_spacing(text);
             let twice = orthographic_spacing(&once);

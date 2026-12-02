@@ -34,6 +34,16 @@ fn a_long_suffixed_token_finishes() {
 }
 
 #[test]
+fn a_long_preverb_run_finishes() {
+    // `is_verb_form` recursed once per leading preverb with no depth bound.
+    let text = "در".repeat(20_000) + " ام";
+    let pipe = rishe::Pipeline::create(true, true, true);
+    for stage in ["verbal_spacing", "spacing"] {
+        assert!(pipe.normalize_with(&text, &[stage.to_string()]).is_ok());
+    }
+}
+
+#[test]
 fn unpacking_a_wild_lemma_returns_the_key() {
     // `unpack_lemma` is a safe `pub fn` taking a caller-supplied u64. A wild
     // offset used to panic on the slice; an offset splitting a character was

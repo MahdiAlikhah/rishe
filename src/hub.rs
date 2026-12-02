@@ -134,6 +134,13 @@ impl std::fmt::Display for HubError {
     }
 }
 
+/// A plain `String` from the engine is a runtime failure.
+impl From<String> for HubError {
+    fn from(message: String) -> Self {
+        Self::Runtime(message)
+    }
+}
+
 /// Run a `rishe hub` invocation, keeping the error classification.
 ///
 /// [`run`] is the compatibility wrapper that flattens the result to a `String`;
@@ -148,7 +155,7 @@ pub fn run_classified(args: &[String]) -> Result<(), HubError> {
     match command {
         "list" => {
             // `hub list` takes no arguments; the Python CLI rejects an extra word
-            // with exit 2 and this one used to ignore it.
+            // with exit 2, so this one does too.
             if let Some(extra) = args.get(1) {
                 return Err(HubError::Usage(format!("unknown hub list option: {extra}")));
             }
@@ -179,10 +186,9 @@ pub fn run_classified(args: &[String]) -> Result<(), HubError> {
 
 /// The one name argument a `hub` subcommand takes as its second word.
 ///
-/// Extra words are refused rather than ignored, the way `hub list` already does
-/// and `docs/errors.md` defines a wrong positional count: `hub info <name> extra`
-/// exited 0 here and 2 in the Python CLI, so an identical command line had two
-/// statuses depending on which binary asked.
+/// Extra words are refused rather than ignored, the way `hub list` does and
+/// `docs/errors.md` defines a wrong positional count: `hub info <name> extra`
+/// exits 2, matching the Python CLI.
 fn require_name<'a>(args: &'a [String], message: &str) -> Result<&'a str, HubError> {
     let name = args
         .get(1)
@@ -198,7 +204,7 @@ fn require_name<'a>(args: &'a [String], message: &str) -> Result<&'a str, HubErr
 /// typo would otherwise cost the whole transfer before the checksum rejects it.
 fn validate_sha(sha: &str) -> Result<(), HubError> {
     if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(HubError::Runtime(
+        return Err(HubError::Usage(
             "--sha256 must be a 64-character hex digest".to_string(),
         ));
     }
@@ -277,14 +283,34 @@ fn pull(args: &[String]) -> Result<(), HubError> {
         index += 1;
     }
 
+    // Every refusal here is a value the parser accepted, so it is a runtime
+    // failure (exit 1), matching `docs/errors.md`.
+    let path = pull_name(name, sha256, None, force)
+        .map_err(|error| HubError::Runtime(error.to_string()))?;
+    println!("{}", path.display());
+    Ok(())
+}
+
+/// Download a registered model, a task pack or a custom URL and return its path.
+///
+/// [`HubError::Usage`] is a request that can never succeed (an unknown name, a
+/// digest or file name the registry does not allow); [`HubError::Runtime`] is a
+/// failure on the way (network, checksum, disk). `filename` names a custom URL's
+/// cache file instead of the one inferred from the URL.
+pub(crate) fn pull_name(
+    name: &str,
+    sha256: Option<String>,
+    filename: Option<&str>,
+    force: bool,
+) -> Result<PathBuf, HubError> {
     if let Some(pack) = known_pack(name) {
         // A pack is verified against the digests in its manifest, so a
         // caller-supplied digest has nothing to apply to. Refuse it rather than
         // ignore it: ignoring reads as a pin that never happened. This is a value
         // the parser accepted, so it is a runtime failure (exit 1), matching
         // `docs/errors.md` and the Python CLI.
-        if sha256.is_some() {
-            return Err(HubError::Runtime(
+        if sha256.is_some() || filename.is_some() {
+            return Err(HubError::Usage(
                 "task packs do not accept --sha256".to_string(),
             ));
         }
@@ -292,29 +318,33 @@ fn pull(args: &[String]) -> Result<(), HubError> {
         // they already live for the program; copy them out to drop the borrow
         // before calling a function that takes `&str`.
         let (pack_name, task) = (pack.name, pack.task);
-        let path = pull_pack(pack_name, task, force).map_err(HubError::Runtime)?;
-        println!("{}", path.display());
-        return Ok(());
+        return pull_pack(pack_name, task, force).map_err(HubError::Runtime);
     }
 
-    let (url, expected, filename) = if let Some((_, url, sha, filename, _)) =
-        MODELS.iter().find(|(model, _, _, _, _)| model == name)
+    let (url, expected, filename, limit) = if let Some((_, url, sha, known, size)) =
+        MODELS.iter().find(|(model, _, _, _, _)| *model == name)
     {
         // The registry pins this name's digest, so a caller-supplied one cannot be
         // honoured; ignoring it reads as a pin that never happened.
         if sha256.is_some() {
-            return Err(HubError::Runtime(
+            return Err(HubError::Usage(
                 "registered models are pinned to their published digest; omit --sha256".to_string(),
+            ));
+        }
+        if filename.is_some() {
+            return Err(HubError::Usage(
+                "registered models fix their file name; omit filename=".to_string(),
             ));
         }
         (
             (*url).to_string(),
             (*sha).to_string(),
-            (*filename).to_string(),
+            (*known).to_string(),
+            *size,
         )
     } else {
         let sha = sha256.ok_or_else(|| {
-            HubError::Runtime(format!(
+            HubError::Usage(format!(
                 "unknown model {name:?}; known models: {}. Pass --sha256 for a custom URL.",
                 model_names()
             ))
@@ -330,12 +360,12 @@ fn pull(args: &[String]) -> Result<(), HubError> {
             _ => String::new(),
         };
         if scheme != "http" && scheme != "https" {
-            return Err(HubError::Runtime(format!(
+            return Err(HubError::Usage(format!(
                 "unsupported URL scheme {scheme:?}; use http or https"
             )));
         }
-        let filename = infer_filename(name).ok_or_else(|| {
-            HubError::Runtime(
+        let filename = infer_filename(filename.unwrap_or(name)).ok_or_else(|| {
+            HubError::Usage(
                 "cannot infer a filename from the URL; it must end in a plain file name"
                     .to_string(),
             )
@@ -348,16 +378,20 @@ fn pull(args: &[String]) -> Result<(), HubError> {
             .iter()
             .find(|(model, _, _, known, _)| *model != name && same_cache_file(known, filename))
         {
-            return Err(HubError::Runtime(format!(
+            return Err(HubError::Usage(format!(
                 "{filename} belongs to the registered model {owner:?}; pick a different file name for a custom URL"
             )));
         }
-        (name.clone(), sha.to_ascii_lowercase(), filename.to_string())
+        (
+            name.to_string(),
+            sha.to_ascii_lowercase(),
+            filename.to_string(),
+            MAX_BODY,
+        )
     };
     let target = cache_dir().map_err(HubError::Runtime)?.join(&filename);
-    download(&url, &target, &expected, force).map_err(HubError::Runtime)?;
-    println!("{}", target.display());
-    Ok(())
+    download_at_most(&url, &target, &expected, force, limit).map_err(HubError::Runtime)?;
+    Ok(target)
 }
 
 fn list() -> Result<(), String> {
@@ -385,7 +419,7 @@ fn list() -> Result<(), String> {
         };
         println!("{name}\t{status}\t{filename}");
     }
-    for (name, _) in PACKS {
+    for name in pack_names() {
         let target = cache_dir()?.join(name);
         let status = if cached_pack(name)?.is_some() {
             "cached"
@@ -397,79 +431,77 @@ fn list() -> Result<(), String> {
         };
         println!("{name}\t{status}\tpack");
     }
-    for (name, _, _, _) in STANDALONE_PACKS {
-        let target = cache_dir()?.join(name);
-        let status = if cached_pack(name)?.is_some() {
-            "cached"
-        } else if target.is_dir() {
-            "partial"
-        } else {
-            "missing"
-        };
-        println!("{name}\t{status}\tpack");
-    }
     Ok(())
 }
 
 fn info(name: &str) -> Result<(), String> {
-    let (path, bytes) =
-        if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
-            let path = cache_dir()?.join(filename);
-            if !path.is_file() {
-                // A part left by an interrupted pull still takes up disk.
-                let part = part_path(&path);
-                if !part.is_file() {
-                    println!("{name}\tmissing");
-                    return Ok(());
-                }
-                let bytes = part.metadata().map_err(|error| error.to_string())?.len();
-                println!("{name}\t{}\t{bytes} bytes\tpartial", part.display());
-                return Ok(());
-            }
-            let bytes = path.metadata().map_err(|error| error.to_string())?.len();
-            (path, bytes)
-        } else if is_pack(name) {
-            let target = cache_dir()?.join(name);
-            match cached_pack(name)? {
-                Some(path) => (path.clone(), directory_size(&path)?),
-                None if target.is_dir() => {
-                    // An interrupted pull leaves a half-filled pack directory behind.
-                    println!(
-                        "{name}\t{}\t{} bytes\tpartial",
-                        target.display(),
-                        directory_size(&target)?
-                    );
-                    return Ok(());
-                }
-                None => {
-                    println!("{name}\tmissing");
-                    return Ok(());
-                }
-            }
-        } else {
-            return Err(format!(
-                "unknown model or pack {name:?}; known packs: {}",
-                pack_name_list()
-            ));
-        };
-    println!("{name}\t{}\t{bytes} bytes", path.display());
+    match cache_entry(name)? {
+        None => println!("{name}\tmissing"),
+        Some(entry) => println!(
+            "{name}\t{}\t{} bytes{}",
+            entry.path.display(),
+            entry.bytes,
+            if entry.partial { "\tpartial" } else { "" }
+        ),
+    }
     Ok(())
 }
 
-fn path(name: &str) -> Result<(), String> {
-    // Unlike `cached_model`, this also resolves packs: `docs/api.md` documents
-    // `hub.path("pos-compact")` and the Python implementation already does.
-    let found = if MODELS.iter().any(|(model, _, _, _, _)| *model == name) {
-        cached_model(name)?
-    } else if is_pack(name) {
-        cached_pack(name)?
-    } else {
-        return Err(format!(
-            "unknown model or pack {name:?}; known models: {}",
-            model_names()
-        ));
+/// Where a model or pack sits in the cache and how much disk it takes.
+pub(crate) struct CacheEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: u64,
+    /// Left by an interrupted pull: a model's `.part` or a half-filled pack.
+    pub(crate) partial: bool,
+}
+
+pub(crate) fn cache_entry(name: &str) -> Result<Option<CacheEntry>, String> {
+    let size = |path: &Path| {
+        path.metadata()
+            .map(|meta| meta.len())
+            .map_err(|error| error.to_string())
     };
-    match found {
+    if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
+        let path = cache_dir()?.join(filename);
+        // A part left by an interrupted pull still takes up disk.
+        let (path, partial) = if path.is_file() {
+            (path, false)
+        } else {
+            (part_path(&path), true)
+        };
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let bytes = size(&path)?;
+        return Ok(Some(CacheEntry {
+            path,
+            bytes,
+            partial,
+        }));
+    }
+    if !is_pack(name) {
+        return Err(format!(
+            "unknown model or pack {name:?}; known packs: {}",
+            pack_name_list()
+        ));
+    }
+    let target = cache_dir()?.join(name);
+    let (path, partial) = match cached_pack(name)? {
+        Some(path) => (path, false),
+        // An interrupted pull leaves a half-filled pack directory behind.
+        None if target.is_dir() => (target, true),
+        None => return Ok(None),
+    };
+    let bytes = directory_size(&path)?;
+    Ok(Some(CacheEntry {
+        path,
+        bytes,
+        partial,
+    }))
+}
+
+fn path(name: &str) -> Result<(), String> {
+    match cached(name)? {
         Some(path) => {
             println!("{}", path.display());
             Ok(())
@@ -480,17 +512,45 @@ fn path(name: &str) -> Result<(), String> {
     }
 }
 
-fn remove(name: &str) -> Result<(), String> {
-    let path = if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
-        cache_dir()?.join(filename)
+/// The cached file of a model or directory of a pack, `None` when not pulled.
+pub(crate) fn cached(name: &str) -> Result<Option<PathBuf>, String> {
+    // Unlike `cached_model`, this also resolves packs: `docs/api.md` documents
+    // `hub.path("pos-compact")`.
+    if MODELS.iter().any(|(model, _, _, _, _)| *model == name) {
+        cached_model(name)
     } else if is_pack(name) {
-        cache_dir()?.join(name)
+        cached_pack(name)
     } else {
-        return Err(format!(
+        Err(format!(
+            "unknown model or pack {name:?}; known models: {}",
+            model_names()
+        ))
+    }
+}
+
+/// The cache path a model or pack owns, or the unknown-name error.
+fn owned_path(name: &str) -> Result<PathBuf, String> {
+    if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
+        cache_dir().map(|dir| dir.join(filename))
+    } else if is_pack(name) {
+        cache_dir().map(|dir| dir.join(name))
+    } else {
+        Err(format!(
             "unknown model or pack {name:?}; known packs: {}",
             pack_name_list()
-        ));
-    };
+        ))
+    }
+}
+
+fn remove(name: &str) -> Result<(), String> {
+    let removed = remove_cached(name)?;
+    println!("{}", if removed { "removed" } else { "not cached" });
+    Ok(())
+}
+
+/// Delete a model or pack with its partial and lock files; whether anything went.
+pub(crate) fn remove_cached(name: &str) -> Result<bool, String> {
+    let path = owned_path(name)?;
     let mut removed = false;
     if path.is_dir() {
         fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
@@ -525,8 +585,7 @@ fn remove(name: &str) -> Result<(), String> {
         fs::remove_file(file).map_err(|error| error.to_string())?;
         removed = true;
     }
-    println!("{}", if removed { "removed" } else { "not cached" });
-    Ok(())
+    Ok(removed)
 }
 
 /// How long a single network read may block before the transfer retries.
@@ -536,13 +595,12 @@ const READ_TIMEOUT: u64 = 120;
 ///
 /// A live download refreshes its lock on every chunk, so a running transfer
 /// cannot stay quiet this long: it either writes a chunk or fails and drops the
-/// lock. `unlock` used to delete whatever lock it found, so clearing one during a
-/// live pull let a second process append to the same `.part` and both then failed
-/// the checksum.
+/// lock. `unlock` must spare a live lock, or a second process would append to
+/// the same `.part` and both would fail the checksum.
 ///
-/// The margin over [`READ_TIMEOUT`] is the point: equal windows meant a download
-/// blocked in one read for the whole timeout presented a lock exactly at the
-/// threshold, and `unlock` deleted a lock whose owner was still alive. The
+/// The margin over [`READ_TIMEOUT`] is the point: with equal windows a download
+/// blocked in one read for the whole timeout would present a lock exactly at the
+/// threshold, and `unlock` would delete a lock whose owner is alive. The
 /// `+ 60` is asserted below so a later edit to either constant cannot silently
 /// close the gap again.
 ///
@@ -574,22 +632,20 @@ fn collect_locks(path: &Path, name: &str) -> Vec<PathBuf> {
 /// Clear a download lock left behind by a killed process.
 ///
 /// The lock is only taken over automatically after an hour, so a user whose pull
-/// was interrupted had no way to retry: `--force` re-downloads but does not
+/// was interrupted needs this to retry: `--force` re-downloads but does not
 /// bypass the lock, and `remove` also drops the cached files. For a pack the
 /// leaked lock belongs to the shared manifest, which blocks every pack — and a
 /// killed `pull_pack` also leaves one lock per file *inside* the pack directory,
-/// which this used to walk past, so the retry it exists to unblock stayed blocked.
+/// so this clears those too.
 fn unlock(name: &str) -> Result<(), String> {
-    let path = if let Some((_, _, _, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
-        cache_dir()?.join(filename)
-    } else if is_pack(name) {
-        cache_dir()?.join(name)
-    } else {
-        return Err(format!(
-            "unknown model or pack {name:?}; known packs: {}",
-            pack_name_list()
-        ));
-    };
+    let cleared = clear_locks(name)?;
+    println!("{}", if cleared { "unlocked" } else { "no lock" });
+    Ok(())
+}
+
+/// Remove the dead locks of `name`; whether there was one.
+pub(crate) fn clear_locks(name: &str) -> Result<bool, String> {
+    let path = owned_path(name)?;
     let mut cleared = false;
     let mut targets = collect_locks(&path, name);
     if let Some(pack) = known_pack(name) {
@@ -614,8 +670,7 @@ fn unlock(name: &str) -> Result<(), String> {
         fs::remove_file(&lock).map_err(|error| error.to_string())?;
         cleared = true;
     }
-    println!("{}", if cleared { "unlocked" } else { "no lock" });
-    Ok(())
+    Ok(cleared)
 }
 
 /// A pack the registry knows, from either table.
@@ -670,6 +725,16 @@ fn is_pack(name: &str) -> bool {
 ///
 /// Task packs share one file; a standalone pack gets its own so a new pack can
 /// be published without changing the shared manifest or its pinned digest.
+impl KnownPack<'_> {
+    /// The digest this pack's manifest is pinned to.
+    fn manifest_sha(&self) -> &str {
+        match self.manifest {
+            PackManifest::Shared => PACK_MANIFEST_SHA256,
+            PackManifest::Standalone(_, sha) => sha,
+        }
+    }
+}
+
 fn pack_manifest_path(pack: &KnownPack<'_>) -> Result<PathBuf, String> {
     let name = match pack.manifest {
         PackManifest::Shared => "rishe-models-manifest.json".to_string(),
@@ -767,21 +832,20 @@ fn pack_file_url(pack: &KnownPack<'_>, filename: &str) -> String {
 /// A standalone pack pins its own digest, so unlike the shared manifest it can
 /// be republished without invalidating the pin baked into existing clients.
 fn load_pack_manifest(pack: &KnownPack<'_>) -> Result<Value, String> {
-    let (base, sha) = match pack.manifest {
-        PackManifest::Shared => return load_manifest(),
-        PackManifest::Standalone(base, sha) => (base.trim_end_matches('/'), sha),
-    };
     let path = pack_manifest_path(pack)?;
-    let attempt = download(&format!("{base}/manifest.json"), &path, sha, false);
-    if let Err(error) = attempt {
+    let sha = pack.manifest_sha();
+    // The manifest is sha-pinned, so a cached copy with the right digest is the
+    // same file; re-fetching it costs a round trip and fails offline for nothing.
+    let url = format!("{}/manifest.json", pack_base_of(pack));
+    if let Err(error) = download_at_most(&url, &path, sha, false, MAX_MANIFEST) {
+        // The task packs share one manifest, so a second `hub pull` for a
+        // different pack waits for a fetch another process is making instead of
+        // failing fast: the file either appears valid or the original error stands.
         if !error.contains("another rishe process is downloading") {
             return Err(error);
         }
         let deadline = Instant::now() + MANIFEST_WAIT;
-        loop {
-            if manifest_matches_with(&path, sha)? {
-                break;
-            }
+        while !manifest_matches_with(&path, sha)? {
             if Instant::now() >= deadline {
                 return Err(format!(
                     "{error} (waited {}s for the pack manifest)",
@@ -820,47 +884,6 @@ fn parse_manifest(text: &str) -> Result<Value, String> {
     Ok(manifest)
 }
 
-fn load_manifest() -> Result<Value, String> {
-    let path = cache_dir()?.join("rishe-models-manifest.json");
-    // The manifest is sha-pinned, so a cached copy with the right digest is the
-    // same file; re-fetching it costs a round trip and fails offline for nothing.
-    let attempt = download(
-        &format!("{}/manifest.json", pack_base()),
-        &path,
-        PACK_MANIFEST_SHA256,
-        false,
-    );
-    if let Err(error) = attempt {
-        // One manifest is shared by every pack, so a second `hub pull` for a
-        // different pack used to fail fast here while the first one fetched it.
-        // Wait for that fetch instead: the file either appears valid or the
-        // original error stands.
-        if !error.contains("another rishe process is downloading") {
-            return Err(error);
-        }
-        let deadline = Instant::now() + MANIFEST_WAIT;
-        loop {
-            if manifest_matches(&path)? {
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "{error} (waited {}s for the shared manifest)",
-                    MANIFEST_WAIT.as_secs()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-    let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    parse_manifest(&text)
-}
-
-/// Whether the cached manifest is present and carries the pinned digest.
-fn manifest_matches(path: &Path) -> Result<bool, String> {
-    manifest_matches_with(path, PACK_MANIFEST_SHA256)
-}
-
 /// Whether `path` is present and carries `digest`.
 ///
 /// `manifest_matches_with` with an explicit digest, so a standalone pack can pin
@@ -872,11 +895,7 @@ fn manifest_matches_with(path: &Path, digest: &str) -> Result<bool, String> {
 fn verify_pack(pack: &KnownPack<'_>) -> Result<bool, String> {
     let target = cache_dir()?.join(pack.name);
     let manifest_path = pack_manifest_path(pack)?;
-    let expected = match pack.manifest {
-        PackManifest::Shared => PACK_MANIFEST_SHA256,
-        PackManifest::Standalone(_, sha) => sha,
-    };
-    if !target.is_dir() || !manifest_matches_with(&manifest_path, expected)? {
+    if !target.is_dir() || !manifest_matches_with(&manifest_path, pack.manifest_sha())? {
         return Ok(false);
     }
     let text = fs::read_to_string(&manifest_path).map_err(|error| error.to_string())?;
@@ -889,9 +908,8 @@ fn verify_pack(pack: &KnownPack<'_>) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    // An empty `files` object used to run the loop below zero times and bless an
-    // empty directory as a verified pack. The Python implementation already
-    // refused this, so the two binaries disagreed on the same cache.
+    // An empty `files` object would run the loop below zero times and bless an
+    // empty directory as a verified pack, so `files_match` refuses it.
     files_match(&target, files)
 }
 
@@ -922,10 +940,10 @@ fn files_match(target: &Path, files: &serde_json::Map<String, Value>) -> Result<
 /// Local path of a pulled pack, or `None` when it is not usable.
 ///
 /// This is what `list`, `info` and `path` report, so it has to agree with
-/// `verify`: checking the three required file names alone called a pack cached
-/// whose manifest no longer matched the pinned digest, and `verify` called the
-/// same directory `invalid`. After a version bump changes the pin, the stale pack
-/// was still handed to `ModelPack::load` and scored with the old weights.
+/// `verify`: checking the three required file names alone would call a pack
+/// cached whose manifest no longer matches the pinned digest, while `verify`
+/// calls it `invalid`. After a version bump changes the pin, a stale pack must
+/// not be handed to `ModelPack::load` and score with the old weights.
 ///
 /// Only the cached manifest is read — the same 8 KB `verify` reads — and the
 /// per-file digests stay with `verify`, which is the command that hashes them.
@@ -937,11 +955,7 @@ fn cached_pack(name: &str) -> Result<Option<PathBuf>, String> {
     let Some(pack) = known_pack(name) else {
         return Ok(None);
     };
-    let expected = match pack.manifest {
-        PackManifest::Shared => PACK_MANIFEST_SHA256,
-        PackManifest::Standalone(_, sha) => sha,
-    };
-    if manifest_matches_with(&pack_manifest_path(&pack)?, expected)? {
+    if manifest_matches_with(&pack_manifest_path(&pack)?, pack.manifest_sha())? {
         Ok(Some(target))
     } else {
         Ok(None)
@@ -981,16 +995,19 @@ fn pack_base() -> String {
 
 /// Sibling `<name>.part` file that holds an in-progress download.
 fn part_path(target: &Path) -> PathBuf {
-    let mut part = target.as_os_str().to_os_string();
-    part.push(".part");
-    PathBuf::from(part)
+    with_suffix(target, ".part")
 }
 
 /// Sibling `<name>.lock` file that marks a download in progress.
 fn lock_path(target: &Path) -> PathBuf {
-    let mut lock = target.as_os_str().to_os_string();
-    lock.push(".lock");
-    PathBuf::from(lock)
+    with_suffix(target, ".lock")
+}
+
+/// `target` with `suffix` appended to its whole file name (`a.vec` -> `a.vec.part`).
+fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
+    let mut path = target.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 /// A lock this old was left by a process that died mid-download.
@@ -1003,9 +1020,13 @@ const STALE_LOCK: Duration = Duration::from_secs(3600);
 /// happened to be inside its first second.
 const MANIFEST_WAIT: Duration = Duration::from_secs(60);
 
-/// Ceiling for a body with no `Content-Length`: 8 GiB is far past every published
-/// artifact, so hitting it means the mirror is not serving a model file.
-const MAX_UNKNOWN_BODY: u64 = 8 * 1024 * 1024 * 1024;
+/// Ceiling for a file whose size is not registered: 8 GiB is far past every
+/// published artifact, so hitting it means the mirror is not serving a model file.
+const MAX_BODY: u64 = 8 * 1024 * 1024 * 1024;
+
+/// A manifest is a few kilobytes; the cap stops a hostile mirror from filling the
+/// disk with one before its checksum can reject it.
+const MAX_MANIFEST: u64 = 1024 * 1024;
 
 /// Held for the whole download and removed on drop.
 struct DownloadLock {
@@ -1096,6 +1117,17 @@ enum Attempt {
 }
 
 fn download(url: &str, target: &Path, sha: &str, force: bool) -> Result<(), String> {
+    download_at_most(url, target, sha, force, MAX_BODY)
+}
+
+/// Download, refusing a body over `limit` bytes whatever the server declares.
+fn download_at_most(
+    url: &str,
+    target: &Path,
+    sha: &str,
+    force: bool,
+    limit: u64,
+) -> Result<(), String> {
     if !force && target.is_file() && sha256_file(target)? == sha.to_ascii_lowercase() {
         return Ok(());
     }
@@ -1103,16 +1135,22 @@ fn download(url: &str, target: &Path, sha: &str, force: bool) -> Result<(), Stri
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let lock = acquire_download_lock(target)?;
-    download_locked(url, target, sha, &lock)
+    download_locked(url, target, sha, limit, &lock)
 }
 
-fn download_locked(url: &str, target: &Path, sha: &str, lock: &DownloadLock) -> Result<(), String> {
+fn download_locked(
+    url: &str,
+    target: &Path,
+    sha: &str,
+    limit: u64,
+    lock: &DownloadLock,
+) -> Result<(), String> {
     let part = part_path(target);
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(READ_TIMEOUT));
-    // A `https://` URL must stay on TLS: without this, a redirect to `http://` was
-    // followed in cleartext and carried the `Range` header with it. Only pinned as
+    // A `https://` URL must stay on TLS: without this, a redirect to `http://` is
+    // followed in cleartext and carries the `Range` header with it. Only pinned as
     // https, because `pull <url> --sha256` explicitly accepts an `http://` target
     // and `https_only` would refuse it outright.
     if url.starts_with("https://") {
@@ -1169,6 +1207,11 @@ fn download_locked(url: &str, target: &Path, sha: &str, lock: &DownloadLock) -> 
                 .header("Content-Length")
                 .and_then(|value| value.parse::<u64>().ok())
                 .map(|length| length + start);
+            if expected.is_some_and(|total| total > limit) {
+                return Err(Attempt::Fatal(format!(
+                    "{url} declares more than the {limit} bytes allowed for it"
+                )));
+            }
             let mut file = if resumed {
                 fs::OpenOptions::new()
                     .append(true)
@@ -1178,7 +1221,20 @@ fn download_locked(url: &str, target: &Path, sha: &str, lock: &DownloadLock) -> 
                 File::create(&part).map_err(|error| io(error.to_string()))?
             };
             let mut reader = response.into_reader();
-            copy_with_progress(&mut reader, &mut file, start, expected, lock).map_err(io)?;
+            if let Err(error) =
+                copy_with_progress(&mut reader, &mut file, start, expected, limit, lock)
+            {
+                drop(file);
+                // Past the cap the bytes are not the file asked for, so resuming
+                // them would only grow the part; drop it and stop.
+                if fs::metadata(&part).is_ok_and(|metadata| metadata.len() > limit) {
+                    let _ = fs::remove_file(&part);
+                    return Err(Attempt::Fatal(format!(
+                        "download failed for {url}: {error}"
+                    )));
+                }
+                return Err(io(error));
+            }
             // Flush to disk before the rename promotes the part file to the
             // artifact: without the fsync a crash here leaves the target short or
             // empty, which destroys a file that was good before.
@@ -1234,6 +1290,7 @@ fn copy_with_progress(
     file: &mut File,
     mut written: u64,
     expected: Option<u64>,
+    limit: u64,
     lock: &DownloadLock,
 ) -> Result<(), String> {
     let terminal = std::io::stderr().is_terminal();
@@ -1252,18 +1309,11 @@ fn copy_with_progress(
         // Keep the lock fresh: `acquire_download_lock` only trusts the mtime.
         lock.touch();
         written += read as u64;
-        if let Some(total) = expected {
-            if written > total {
-                return Err(format!("server sent more than {total} bytes"));
-            }
-        } else if written > MAX_UNKNOWN_BODY {
-            // Without a `Content-Length` the body has no declared end, so a
-            // mistaken or hostile mirror could fill the disk. The largest known
-            // artifact is a few gigabytes; anything past this is not a model.
-            return Err(format!(
-                "server sent more than {} bytes without a Content-Length",
-                MAX_UNKNOWN_BODY
-            ));
+        // A body past its declared length, or past the cap when it declares
+        // none, is not the file asked for, so stop before it fills the disk.
+        let most = expected.map_or(limit, |total| total.min(limit));
+        if written > most {
+            return Err(format!("server sent more than {most} bytes"));
         }
         if terminal && written >= report {
             match expected {
@@ -1329,6 +1379,104 @@ fn model_names() -> String {
 /// task packs, so the pack they wanted looks like it does not exist.
 fn pack_name_list() -> String {
     pack_names().collect::<Vec<_>>().join(", ")
+}
+
+/// The functions behind `rishe.hub` and the `rishe` console script, so Python
+/// runs the same code as the Rust binary.
+#[cfg(feature = "python")]
+pub(crate) mod py {
+    // `#[pyfunction]` expands `PyResult` returns into a conversion clippy flags.
+    #![allow(clippy::useless_conversion)]
+    use super::*;
+    use pyo3::exceptions::{PyRuntimeError, PyValueError};
+    use pyo3::prelude::*;
+
+    fn failed(message: String) -> PyErr {
+        PyRuntimeError::new_err(message)
+    }
+
+    type Registry = (
+        Vec<(&'static str, &'static str, &'static str, &'static str, u64)>,
+        Vec<(&'static str, &'static str)>,
+        Vec<(&'static str, &'static str)>,
+        Vec<&'static str>,
+    );
+
+    /// Registered models, task packs and standalone packs (each with its task),
+    /// and the files a pack needs.
+    #[pyfunction]
+    pub(crate) fn _hub_registry() -> Registry {
+        let standalone = STANDALONE_PACKS
+            .iter()
+            .map(|(name, task, _, _)| (*name, *task))
+            .collect();
+        (
+            MODELS.to_vec(),
+            PACKS.to_vec(),
+            standalone,
+            PACK_REQUIRED.to_vec(),
+        )
+    }
+
+    #[pyfunction]
+    pub(crate) fn _hub_cache_dir() -> PyResult<PathBuf> {
+        cache_dir().map_err(failed)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (name, sha256=None, filename=None, force=false))]
+    pub(crate) fn _hub_pull(
+        py: Python<'_>,
+        name: String,
+        sha256: Option<String>,
+        filename: Option<String>,
+        force: bool,
+    ) -> PyResult<PathBuf> {
+        py.allow_threads(|| pull_name(&name, sha256, filename.as_deref(), force))
+            .map_err(|error| match error {
+                HubError::Usage(message) => PyValueError::new_err(message),
+                HubError::Runtime(message) => failed(message),
+            })
+    }
+
+    #[pyfunction]
+    pub(crate) fn _hub_cached(py: Python<'_>, name: String) -> PyResult<Option<PathBuf>> {
+        py.allow_threads(|| cached(&name)).map_err(failed)
+    }
+
+    /// `(kind, path, bytes, partial)`, or `None` when nothing is on disk.
+    #[pyfunction]
+    pub(crate) fn _hub_info(
+        py: Python<'_>,
+        name: String,
+    ) -> PyResult<Option<(&'static str, PathBuf, u64, bool)>> {
+        let entry = py.allow_threads(|| cache_entry(&name)).map_err(failed)?;
+        let kind = if is_pack(&name) { "pack" } else { "model" };
+        Ok(entry.map(|entry| (kind, entry.path, entry.bytes, entry.partial)))
+    }
+
+    #[pyfunction]
+    pub(crate) fn _hub_remove(py: Python<'_>, name: String) -> PyResult<bool> {
+        py.allow_threads(|| remove_cached(&name)).map_err(failed)
+    }
+
+    #[pyfunction]
+    pub(crate) fn _hub_unlock(py: Python<'_>, name: String) -> PyResult<bool> {
+        py.allow_threads(|| clear_locks(&name)).map_err(failed)
+    }
+
+    #[pyfunction]
+    pub(crate) fn _hub_verify(py: Python<'_>, name: String) -> PyResult<bool> {
+        py.allow_threads(|| verify(&name)).map_err(failed)
+    }
+
+    /// Run the `rishe` command line and return its exit status.
+    #[pyfunction]
+    pub(crate) fn _run_cli(py: Python<'_>, args: Vec<String>) -> u8 {
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(crate::cli::install_broken_pipe_hook);
+        py.allow_threads(|| crate::cli::main(args))
+    }
 }
 
 #[cfg(test)]
@@ -1445,8 +1593,8 @@ mod tests {
     #[test]
     fn a_held_manifest_lock_waits_instead_of_failing_a_second_pack() {
         // One manifest is shared by every pack, so a second `hub pull` for a
-        // different pack used to fail with "another rishe process is
-        // downloading" while the first one was still fetching the manifest.
+        // different pack would fail with "another rishe process is
+        // downloading" while the first one is still fetching the manifest.
         let root = scratch("manifest-wait");
         let path = root.join("rishe-models-manifest.json");
         let body = br#"{"tasks":{}}"#;
@@ -1490,11 +1638,10 @@ mod tests {
 
     #[test]
     fn an_uppercase_manifest_digest_still_verifies() {
-        // `download` lowercases the digest in all three of its comparisons, but
-        // `files_match` compared verbatim, so a manifest written with uppercase
-        // hex (what Windows Get-FileHash prints) made `hub verify` call a
-        // byte-correct cache invalid forever while `pull` and `list` said it was
-        // fine. This does not need the temp-dir ACL the other hub tests trip on.
+        // `download` lowercases the digest in all three of its comparisons, so
+        // `files_match` must too: a manifest written with uppercase hex (what
+        // Windows Get-FileHash prints) would otherwise make `hub verify` call a
+        // byte-correct cache invalid while `pull` and `list` say it is fine. This does not need the temp-dir ACL the other hub tests trip on.
         use sha2::Digest;
         let root = scratch("verify-uppercase-digest");
         let pack = root.join("pos-compact");
@@ -1517,8 +1664,8 @@ mod tests {
 
     #[test]
     fn an_empty_file_list_does_not_verify_a_pack() {
-        // `files` was iterated without a length check, so a manifest entry with
-        // an empty object blessed any directory that had the required names.
+        // Without a length check on `files`, a manifest entry with an empty
+        // object blesses any directory that has the required names.
         let root = scratch("verify-empty-files");
         let pack = root.join("pos-compact");
         std::fs::create_dir_all(&pack).expect("pack dir");
@@ -1609,7 +1756,7 @@ mod tests {
 
     #[test]
     fn every_model_size_is_a_real_file_size() {
-        // `list` now decides `cached` from the size alone, so a wrong number would
+        // `list` decides `cached` from the size alone, so a wrong number would
         // report every good download as `corrupt`. Pin it to the published artefacts.
         for (name, _, sha, _, size) in MODELS {
             assert!(*size > 0, "{name} has no size");
@@ -1627,8 +1774,8 @@ mod tests {
     #[test]
     fn a_same_length_file_is_not_reported_as_verified() {
         // `list` decides from one `stat`, so a file of the published length that
-        // is not the model used to print `cached` while `verify` printed
-        // `invalid` for the same file. The word now names the check that ran.
+        // is not the model must not print `cached` while `verify` prints
+        // `invalid` for the same file. The word names the check that ran.
         let dir = scratch("same-length-file");
         let (_name, _, _sha, filename, size) = MODELS[0];
         let path = dir.join(filename);
@@ -1648,9 +1795,9 @@ mod tests {
 
     #[test]
     fn a_live_lock_outlives_the_read_timeout() {
-        // Both windows were 120 s, so a download blocked in one read presented a
-        // lock exactly at the threshold and `unlock` deleted a live lock. The
-        // margin is the guarantee, so assert it rather than the numbers.
+        // With equal windows, a download blocked in one read presents a lock
+        // exactly at the threshold and `unlock` deletes a live lock. The margin
+        // is the guarantee, so assert it rather than the numbers.
         assert!(
             LIVE_LOCK > Duration::from_secs(READ_TIMEOUT),
             "LIVE_LOCK {LIVE_LOCK:?} must exceed the read timeout {READ_TIMEOUT}s"
@@ -1659,9 +1806,8 @@ mod tests {
 
     #[test]
     fn an_extra_word_after_a_hub_name_is_a_usage_error() {
-        // `hub info <name> extra` exited 0 here and 2 in the Python CLI, and
-        // `docs/errors.md` calls a wrong positional count a usage error, so Rust
-        // was the wrong side.
+        // `docs/errors.md` calls a wrong positional count a usage error, so
+        // `hub info <name> extra` must exit 2, as in the Python CLI.
         for command in ["info", "path", "remove", "unlock", "verify"] {
             let args = vec![
                 command.to_string(),
@@ -1757,7 +1903,7 @@ mod tests {
 
     #[test]
     fn a_sha_that_is_not_hex_is_rejected_before_the_download() {
-        // Length alone used to pass, so a typo paid for the whole transfer.
+        // Length alone is not enough, or a typo pays for the whole transfer.
         let error = pull(&[
             "https://example.invalid/model.bin".to_string(),
             "--sha256".to_string(),
@@ -1778,8 +1924,8 @@ mod tests {
 
     #[test]
     fn a_taken_over_lock_is_not_deleted_by_its_previous_owner() {
-        // The old download kept running past the stale window; on finish it used
-        // to delete the new owner's lock and let a third process in.
+        // A download that outlives the stale window must not, on finish, delete
+        // the new owner's lock and let a third process in.
         let root = scratch("download-lock-owner");
         let target = root.join("model.bin");
         let first = acquire_download_lock(&target).expect("first lock");
@@ -1798,16 +1944,23 @@ mod tests {
 
     #[test]
     fn a_body_longer_than_its_declared_length_is_refused() {
-        // The length was parsed only to print a percentage, so an endless mirror
-        // wrote until the disk was full.
+        // The declared length is enforced, not just used for a percentage, or an
+        // endless mirror writes until the disk is full.
         let root = scratch("download-length");
         let target = root.join("body.bin");
         let lock = acquire_download_lock(&target).expect("lock");
         let mut sink = File::create(&target).expect("body");
         let mut body = std::io::Cursor::new(vec![0_u8; 4096]);
-        let error = copy_with_progress(&mut body, &mut sink, 0, Some(1024), &lock)
+        let error = copy_with_progress(&mut body, &mut sink, 0, Some(1024), MAX_BODY, &lock)
             .expect_err("a body past the declared length must not be written");
         assert!(error.contains("more than 1024 bytes"), "{error}");
+        // A body with no declared length, or one declaring more, stops at the cap.
+        for declared in [None, Some(1 << 40)] {
+            let mut body = std::io::Cursor::new(vec![0_u8; 4096]);
+            let error = copy_with_progress(&mut body, &mut sink, 0, declared, 1024, &lock)
+                .expect_err("a body past the cap must not be written");
+            assert!(error.contains("more than 1024 bytes"), "{error}");
+        }
         drop(lock);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1984,8 +2137,8 @@ mod tests {
     #[test]
     fn a_custom_url_cannot_overwrite_a_registered_model() {
         // `hub pull http://mirror/rishe-embed-fa-300.vec --sha256 <own digest>`
-        // used to replace the pinned file with bytes nobody verified, and `hub
-        // path`/`embed` then handed them out.
+        // must not replace the pinned file with bytes nobody verified, which `hub
+        // path`/`embed` would then hand out.
         let registered = MODELS[0];
         let filename = registered.3;
         let error = pull(&[
@@ -2044,8 +2197,7 @@ mod tests {
     #[test]
     fn a_custom_url_must_be_http() {
         // `file:`/`ftp:`/`data:` copied or fetched bytes by another protocol and
-        // dropped them in the model cache. The HTTP client rejected them by
-        // accident with a parse error, so the rule was never stated or tested.
+        // would drop them in the model cache, so only http(s) is accepted.
         for url in [
             "file:///etc/passwd",
             "ftp://example.invalid/model.bin",

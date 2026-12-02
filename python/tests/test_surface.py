@@ -171,11 +171,54 @@ class VersionTest(unittest.TestCase):
         self.assertIsInstance(rishe.__version__, str)
         self.assertRegex(rishe.__version__, r"^\d+\.\d+\.\d+")
 
-    def test_the_cli_reports_the_same_version(self):
-        import rishe
-        from rishe.cli import _version
 
-        self.assertEqual(_version(), rishe.__version__)
+class StubMatchesExtensionTest(unittest.TestCase):
+    """The stub is hand-written; check every signature in it against ``_core``."""
+
+    def test_signatures(self):
+        import ast
+        import inspect
+
+        from rishe import _core
+
+        def stub_params(node):
+            args = node.args.posonlyargs + node.args.args
+            defaults = [None] * (len(args) - len(node.args.defaults)) + node.args.defaults
+            return [
+                (a.arg, None if d is None else ast.literal_eval(d))
+                for a, d in zip(args, defaults)
+                if a.arg != "self"
+            ]
+
+        def real_params(obj):
+            return [
+                (p.name, None if p.default is p.empty else p.default)
+                for p in inspect.signature(obj).parameters.values()
+                if p.name != "self"
+            ]
+
+        checked = 0
+        for cls in ast.parse(STUB.read_text(encoding="utf-8")).body:
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            real_cls = getattr(_core, cls.name)
+            for fn in cls.body:
+                if not isinstance(fn, ast.FunctionDef) or any(
+                    isinstance(d, ast.Name) and d.id in ("property", "staticmethod")
+                    for d in fn.decorator_list
+                ):
+                    continue
+                if fn.name == "__init__":
+                    real = real_cls
+                elif fn.name.startswith("__"):
+                    continue  # slots like __eq__ only report (*args, **kwargs)
+                else:
+                    real = getattr(real_cls, fn.name)
+                expected = real_params(real)
+                with self.subTest(f"{cls.name}.{fn.name}"):
+                    self.assertEqual(stub_params(fn), expected)
+                checked += 1
+        self.assertGreater(checked, 30)
 
 
 if __name__ == "__main__":

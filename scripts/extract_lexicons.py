@@ -215,7 +215,11 @@ def build_nouns_tsv(raw_words_path: Path, out_path: Path):
     sorted_items = sorted(word_map.items(), key=lambda kv: kv[0].encode("utf-8"))
     with open(out_path, "w", encoding="utf-8") as out:
         for word, (lemma, flags) in sorted_items:
-            out.write(f"{word}\t{lemma}\t{flags}\n")
+            # An identity row needs no lemma column; build.rs reads `key<TAB>flags`.
+            if lemma == word:
+                out.write(f"{word}\t{flags}\n")
+            else:
+                out.write(f"{word}\t{lemma}\t{flags}\n")
     print(f"Wrote {len(sorted_items):,} nouns/mokassar entries to {out_path}")
 
 
