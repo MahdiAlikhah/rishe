@@ -165,12 +165,23 @@ impl ColloquialConverter {
         if NON_COPULA_STEMS.contains(&token) {
             return None;
         }
+        // An explicit informal mapping beats a guessed split: `تونست` is
+        // recorded as `توانست`, and splitting it gives the nonsense `تون است`.
+        if self.informal_words.get(token).is_some() {
+            return None;
+        }
         // `است`, `دست`, `هست`, `نیست`, `درست`, `مست` are ordinary words that happen
         // to end in `ست`, and 732 lexicon entries do the same. Splitting them yields
         // nonsense (`دست` -> `ده است`), and the lexicon's `ا`/`دره`/`مه` entries
         // otherwise make almost any stem look like a word. A whole word that is in
         // the lexicon is the word, not a stem plus a copula.
         if morph.is_known_noun(token) {
+            return None;
+        }
+        // `توانست`, `دانست`, `زیست` end in `ست` and are verbs, not a stem plus a
+        // copula. Their stems (`توان`, `دان`, `زی`) are nouns, so the lexicon
+        // check above cannot tell them apart; the verb table can.
+        if morph.is_verb_form(token) {
             return None;
         }
         if let Some(base) = token.strip_suffix("\u{200C}ست") {

@@ -13,18 +13,51 @@ pub(crate) const ZWNJ: &str = "\u{200C}";
 
 /// Lemma of a copula form, following UD and Hazm: `است` is its own lemma and
 /// every person of `هست` and `نیست` is `هست`. Mapping them to `بود` cost 1.3
-/// points of UD lemma accuracy. `هستی` is left out: it is mostly the noun
-/// "existence".
+/// points of UD lemma accuracy. `هستی` is the noun "existence" and is handled in
+/// [`convention_lemma`]; every other person, including `نیستی`, is the copula.
 fn copula_lemma(token: &str) -> Option<&'static str> {
     if token == "است" {
         return Some("است");
     }
-    let ending = token
-        .strip_prefix("هست")
-        .or_else(|| token.strip_prefix("نیست"))?;
+    if let Some(ending) = token.strip_prefix("نیست") {
+        return ["", "م", "ی", "یم", "ید", "ند"]
+            .contains(&ending)
+            .then_some("هست");
+    }
+    let ending = token.strip_prefix("هست")?;
     ["", "م", "یم", "ید", "ند"]
         .contains(&ending)
         .then_some("هست")
+}
+
+/// Lemma conventions for whole tokens that `nouns.tsv` also holds as identity rows.
+///
+/// The noun table is a surface-frequency list, so it lists `باید`, `مان`, `تان`,
+/// `شان` and `اش`; the lexicon lookup used to return them unchanged before the
+/// clitic and modal conventions ever ran. They are unambiguous as whole tokens
+/// and UD labels every one of them with the convention's lemma.
+fn convention_lemma(token: &str) -> Option<&'static str> {
+    Some(match token {
+        "م" => "من",
+        "ت" => "تو",
+        "ش" | "اش" => "او",
+        "مان" => "ما",
+        "تان" => "شما",
+        "شان" => "آن\u{200C}ها",
+        "باید" | "نباید" => "بایست",
+        // `توان` without a person ending is the infinitive-ish modal UD labels
+        // `توان`; every inflected person (`می‌تواند`, `می‌توانست`) is `توانست` and
+        // is left to the verb table.
+        "می\u{200C}توان" | "نمی\u{200C}توان" | "بتوان" => "توان",
+        // The contracted copula (`کتابست` = `کتاب` + `است`). Identity in the noun
+        // table would be wrong; UD labels all 29 occurrences `است`.
+        "ست" => "است",
+        // Mostly the noun "existence", and both treebanks agree: Seraji says
+        // `هست`, PerDT says `هستی`, neither says `بود`. The verb table would
+        // otherwise read `هست` + `ی` as a person of `بود`.
+        "هستی" => "هستی",
+        _ => return None,
+    })
 }
 
 /// How often the infinitive of the verb with past stem `lemma` occurs: the
@@ -539,6 +572,12 @@ impl MorphologyEngine {
         if let Some(lemma) = copula_lemma(token) {
             return Cow::Borrowed(lemma);
         }
+        // ...and before it for the clitics and modals, which it lists as identity
+        // rows too. This used to sit after the lexicon lookup, so `باید` never
+        // reached its own convention.
+        if let Some(lemma) = convention_lemma(token) {
+            return Cow::Borrowed(lemma);
+        }
 
         // 1. Explicit imperfective verbs (می‌... / نمی‌...) always go to verb lemmatizer first
         if let Some(verb_body) = token
@@ -620,21 +659,7 @@ impl MorphologyEngine {
             }
         }
 
-        // 6. Pronoun clitics follow the UD lemma convention (ش -> او, م -> من, ...)
-        let clitic = match token {
-            "ش" => Some("او"),
-            "م" => Some("من"),
-            "ت" => Some("تو"),
-            "مان" => Some("ما"),
-            "تان" => Some("شما"),
-            "شان" => Some("آن‌ها"),
-            _ => None,
-        };
-        if let Some(lemma) = clitic {
-            return Cow::Borrowed(lemma);
-        }
-
-        // 7. Ezafe hamza: همهٔ -> همه, حوزهٔ -> حوزه
+        // 6. Ezafe hamza: همهٔ -> همه, حوزهٔ -> حوزه
         if let Some(stem) = token.strip_suffix('\u{0654}') {
             if let Some(packed) = self.noun_lexicon.get(stem) {
                 return Self::unpack_lemma(packed, stem);

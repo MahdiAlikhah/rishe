@@ -1455,6 +1455,65 @@ mod tests {
         assert_eq!(punctuation("\u{FFFD}"), "\u{FFFD}");
     }
 
+    /// One normalizer stage: its name, its table, and the function that applies it.
+    type Stage = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        fn(&str) -> Cow<'_, str>,
+    );
+
+    fn stages() -> [Stage; 4] {
+        [
+            ("alphabet", ALPHABET_GROUPS, alphabet),
+            ("arabic_unicode", ARABIC_UNICODE_GROUPS, arabic_unicode),
+            ("digits", DIGIT_GROUPS, digits),
+            ("punctuation", PUNCTUATION_GROUPS, punctuation),
+        ]
+    }
+
+    /// Every source character in a table must normalize to that row's target.
+    ///
+    /// The tables are the specification for normalization, and nothing checked
+    /// that they agree with the code that consumes them: a character added to a
+    /// group could be shadowed by an earlier rule and silently keep its own
+    /// spelling. Walking the tables themselves is the only gold data these
+    /// stages have.
+    #[test]
+    fn every_table_source_reaches_its_target() {
+        for (name, groups, apply) in stages() {
+            for (chars, target) in groups {
+                for ch in chars.chars() {
+                    let source = ch.to_string();
+                    let got = apply(&source);
+                    assert_eq!(
+                        got, *target,
+                        "{name}: {ch:?} normalized to {got:?}, table says {target:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Normalizing one stage's output again must change nothing.
+    ///
+    /// Every stage can feed another (`normalize` runs several), and a target
+    /// that is itself a source makes the result depend on how many times a text
+    /// was normalized — the bug that made `a \\rb` differ from `a\\rb` on the
+    /// second pass.
+    #[test]
+    fn every_table_target_is_a_fixed_point() {
+        for (name, groups, apply) in stages() {
+            for (chars, _target) in groups {
+                for ch in chars.chars() {
+                    let source = ch.to_string();
+                    let once = apply(&source);
+                    let twice = apply(&once);
+                    assert_eq!(once, twice, "{name}: {ch:?} is not a fixed point");
+                }
+            }
+        }
+    }
+
     #[test]
     fn tables_leave_letters_and_marks_alone() {
         // A skin tone modifier, a pharyngeal and a glottal stop are not

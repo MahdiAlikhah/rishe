@@ -9,6 +9,22 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-06
+
+### Fixed
+
+- **UD lemma accuracy rose to 0.9320 (Seraji) and 0.9445 (PerDT), from 0.9266 and 0.9362.** Three causes, each measured on the pinned test sets:
+  - `باید`/`نباید`, `ست`, and the separated clitics `م`/`ت`/`ش`/`اش`/`مان`/`تان`/`شان` are identity rows in `data/nouns.tsv`, so the noun lookup returned them unchanged before the clitic and modal conventions ran. Those conventions now run first.
+  - `می‌توان`, `نمی‌توان` and `بتوان` without a person ending are `توان` in UD; every inflected person (`می‌تواند`, `می‌توانست`) stays `توانست`.
+  - `نیستی` was the one person of `نیست` the copula table did not list, so it stayed bare while `نیستیم` reduced to `هست`. `هستی` is now its own lemma: it is the noun "existence", and neither treebank labels it `بود`.
+- `formalize` split real verbs into a stem plus a copula: `توانست` became `توان است`, `دانست` became `دان است`, `زیست` became `زی است`, and 10 more. A `ست`-final token that is a known verb form, or that has its own informal mapping (`تونست` -> `توانست`), is no longer split.
+
+### Tests
+
+- `tests/lexicons.rs` now holds out the informal and formal lexicons as gold: every `informal_words.tsv` row must convert to its recorded form, and no formal verb may be rewritten by `formalize`. The `ست` bug was invisible to the UD gate because it only shows up in `formal_text`, not in a lemma.
+- `normalize_ops` walks its own character tables: every source character must reach its row's target, and every target must be a fixed point under its own stage. These two are the only gold data normalization and informal-to-formal conversion have.
+- `scripts/accuracy.py --check` floors are raised to the new scores, so a drop fails CI.
+
 ## [1.1.0] - 2026-12-02
 
 ### Changed
@@ -1655,7 +1671,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...v1.1.0
 [1.0.15]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...v1.0.15
 [1.0.14]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.13...v1.0.14

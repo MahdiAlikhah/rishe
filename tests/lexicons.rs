@@ -105,3 +105,66 @@ fn informal_verbs_map_onto_formal_verbs_only() {
         );
     }
 }
+
+/// Every `informal_words.tsv` row must actually convert that way.
+///
+/// The lexicons are rule-heavy data with no gold sentences behind them, so a
+/// rule that starts pre-empting a table row (`تونست` -> `تون است` instead of the
+/// recorded `توانست`) went unnoticed. Holding out the table's own rows is the
+/// cheapest gold this project owns.
+#[test]
+fn informal_words_convert_to_their_recorded_forms() {
+    let pipeline = rishe::Pipeline::create(true, true, true);
+    let mut checked = 0;
+    for row in rows("informal_words.tsv", &[3]) {
+        let want = row.lemma.as_deref().unwrap_or_default();
+        let got = pipeline.process(&row.key).formal_text;
+        assert_eq!(got, want, "{} converted to {got:?}", row.key);
+        checked += 1;
+    }
+    assert!(checked >= 300, "only {checked} informal rows were checked");
+}
+
+/// A formal verb must survive `formalize` unchanged.
+///
+/// `formalize` runs on every token, so a rule with a stray stem turns real verbs
+/// into phrases: `توانست` became `توان است`, `دانست` became `دان است`. Those
+/// stems are nouns, so the lexicon check that guards the copula splitter could
+/// not see it; the verb table can.
+///
+/// Only the verb table is asserted. `nouns.tsv` is a surface-frequency list that
+/// also holds colloquial contractions (`ازت`, `بهش`), and turning those into
+/// `از تو` / `به او` is the intended behaviour, so a noun-wide rule would need a
+/// hand-written exemption list.
+#[test]
+fn formal_verbs_survive_formalize() {
+    let pipeline = rishe::Pipeline::create(true, true, true);
+    // `verbs.tsv` carries the colloquial stems too (`دوس`, `مون`, `رو`), and a
+    // row the informal tables also list is meant to convert.
+    let mut informal: HashSet<String> = rows("informal_verbs.tsv", &[3])
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    informal.extend(
+        rows("informal_words.tsv", &[3])
+            .into_iter()
+            .map(|row| row.key),
+    );
+    let mut rewritten = Vec::new();
+    for row in rows("verbs.tsv", &[3]) {
+        if informal.contains(&row.key) {
+            continue;
+        }
+        let want = pipeline.normalize_with(&row.key, &[]).expect("normalize");
+        let got = pipeline.process(&row.key).formal_text;
+        if got != want {
+            rewritten.push(format!("{} -> {got} (normalized: {want})", row.key));
+        }
+    }
+    assert!(
+        rewritten.is_empty(),
+        "{} formal verbs were rewritten, first 20:\n{}",
+        rewritten.len(),
+        rewritten[..rewritten.len().min(20)].join("\n")
+    );
+}

@@ -1638,12 +1638,33 @@ mod tests {
         // Hazm; `است` is its own. Some persons once reduced to `بود` and others
         // stayed bare.
         let nlp = Pipeline::create(true, true, true);
-        for word in ["نیست", "هست", "هستم", "هستید", "هستند", "نیستند"] {
+        for word in ["نیست", "هست", "هستم", "هستید", "هستند", "نیستند", "نیستی"]
+        {
             assert_eq!(nlp.morphology.lemmatize(word), "هست", "{word:?}");
         }
         assert_eq!(nlp.morphology.lemmatize("است"), "است");
+        // The contracted copula is `است`, not a noun (`ست` is in the noun table).
+        assert_eq!(nlp.morphology.lemmatize("ست"), "است");
+        // `هستی` is the noun "existence": neither treebank labels it `بود`.
+        assert_eq!(nlp.morphology.lemmatize("هستی"), "هستی");
         // Not a copula: `هسته` + `‌ای` is the noun "nuclear".
         assert_eq!(nlp.morphology.lemmatize("هسته\u{200C}ای"), "هسته");
+    }
+
+    #[test]
+    fn the_personless_modal_is_the_infinitive_lemma() {
+        // UD labels `می‌توان` / `نمی‌توان` / `بتوان` as `توان` (36, 8 and 1 of
+        // 1 occurrences), and every inflected person as `توانست` (14 + 4 + 3).
+        // Both readings are in the verb table, so the personless form has to be
+        // named explicitly.
+        let nlp = Pipeline::create(true, true, true);
+        for word in ["می\u{200C}توان", "نمی\u{200C}توان", "بتوان"] {
+            assert_eq!(nlp.morphology.lemmatize(word), "توان", "{word:?}");
+        }
+        for word in ["می\u{200C}تواند", "می\u{200C}توانند", "می\u{200C}توانست"]
+        {
+            assert_eq!(nlp.morphology.lemmatize(word), "توانست", "{word:?}");
+        }
     }
 
     #[test]
