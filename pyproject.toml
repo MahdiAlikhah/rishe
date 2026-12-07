@@ -53,4 +53,6 @@ exclude = [
     "**/__pycache__/**",
     # The working audit is never committed; keep it out of the sdist too.
     "AUDIT.md",
+    # Scratch copies written by `scripts/extract_lexicons.py --check`.
+    "data/regenerated/**",
 ]

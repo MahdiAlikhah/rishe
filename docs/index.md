@@ -33,3 +33,10 @@ the embedding packs and the dependency parser are in
 The error and exit-code contract is in [errors.md](errors.md), the `serve`
 JSON-lines protocol in [serve-schema.md](serve-schema.md), and what the version
 number means in [STABILITY.md](STABILITY.md).
+
+The bundled lexicons are generated, not edited: `scripts/extract_lexicons.py`
+rebuilds `data/*.tsv` from Hazm's data files and re-applies the UD train lemma
+pairs, which `scripts/extract_lemma_pairs.py` holds in `data/nouns.tsv` on its
+own. Both are maintainer tools — the UD pairs download ~600 MB into the
+gitignored `data/corpora/`, and nothing they fetch ships in a wheel or a crate.
+Their attribution is in `NOTICE.md`.

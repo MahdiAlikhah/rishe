@@ -72,12 +72,59 @@ fn noun_lemmas_are_nouns() {
             row.key
         );
     }
-    // The broken plurals are the only rows with a lemma; losing them costs
-    // 0.4 lemma points on UD and nothing else notices.
+    // Most rows with a lemma come from the UD train pairs, so this floor is what
+    // notices `extract_lexicons.py` overwriting the file: it writes `nouns.tsv`
+    // from scratch and knows nothing about them. `scripts/extract_lexicons.py`
+    // therefore re-applies them, and the count is the guard.
     assert!(
-        lemma_rows >= 93,
-        "only {lemma_rows} noun rows carry a lemma"
+        lemma_rows >= 592,
+        "only {lemma_rows} noun rows carry a lemma; \
+         did something regenerate nouns.tsv without the UD pairs?"
     );
+}
+
+/// A `.curated.tsv` row must be a row of the lexicon it patches.
+///
+/// The patch is applied by `scripts/extract_lexicons.py`, but `build.rs` reads
+/// only the finished `data/*.tsv`. A typo in a patch key would therefore be
+/// invisible here and silently leave the generated row in place.
+#[test]
+fn curated_patches_describe_real_rows() {
+    for name in [
+        "nouns.tsv",
+        "word_freq.tsv",
+        "verbs.tsv",
+        "informal_words.tsv",
+        "informal_verbs.tsv",
+    ] {
+        let dir = format!("{}/data", env!("CARGO_MANIFEST_DIR"));
+        let patch = format!("{dir}/{}", name.replace(".tsv", ".curated.tsv"));
+        let Ok(text) = std::fs::read_to_string(&patch) else {
+            continue;
+        };
+        // `word_freq.tsv` holds counts, not a u8 flag, so `rows()` would refuse it.
+        let lexicon: HashSet<String> = std::fs::read_to_string(format!("{dir}/{name}"))
+            .expect("lexicon file")
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.split('\t').next().unwrap_or("").to_string())
+            .collect();
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let key = line.split('\t').next().expect("a patch line has a key");
+            // A veto names a row the patch removes, so it need not be present;
+            // anything else restores a row and must match one.
+            let is_veto = line.ends_with("\t-");
+            if !is_veto {
+                assert!(
+                    lexicon.contains(key),
+                    "{patch}: {key} is not a row of {name}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

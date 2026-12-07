@@ -7,6 +7,14 @@ from the data files of [Hazm](https://github.com/roshan-research/hazm)
 word-frequency table (`data/word_freq.tsv`) are also derived from Hazm's
 `stopwords.dat` and `words.dat`. Hazm is distributed under the MIT License:
 
+499 of the lemma rows in `data/nouns.tsv` are derived from the Persian treebanks
+of [Universal Dependencies](https://universaldependencies.org/), release 2.16,
+by `scripts/extract_lemma_pairs.py`. They are a surface-to-lemma list where the
+Seraji and PerDT training splits agree; no test-split sentence is used. Those
+treebanks are distributed under **CC BY-SA 4.0**, so those rows are too: keep
+this attribution and the share-alike terms if you redistribute the file. The
+rest of `nouns.tsv` is unaffected by that license.
+
 The normalizer character mappings, ligature table, digit and punctuation tables,
 and spacing rules in `src/normalize_ops.rs` are adapted from
 [Shekar](https://github.com/amirivojdan/shekar), copyright (c) 2024 Ahmad

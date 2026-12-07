@@ -9,6 +9,19 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-07
+
+### Fixed
+
+- **UD lemma accuracy is 0.9557 (Seraji) and 0.9640 (PerDT), up from 0.9320 and 0.9445.** The remaining errors were data, not rules: `ساختاری` is an adjective rather than `ساختار` + ezafe `ی`, while `فضای` is `فضا` + ezafe `ی`, and no suffix rule can tell them apart — a strip rule fixed 235 tokens and broke 922. `data/nouns.tsv` now carries 499 of these pairs, extracted by `scripts/extract_lemma_pairs.py` from the UD Seraji and PerDT *training* splits where both treebanks agree, so no test sentence informs the data.
+
+### Internal
+
+- `scripts/extract_lemma_pairs.py` regenerates those rows and `--check` fails when `nouns.tsv` is stale. It is idempotent: a second run adds nothing. A pair is written only when the surface is already a lexicon row: a new key would make `is_known_noun` true, and `stem`/`split_token` return the whole token for a known noun before their suffix rules run, so a row for `بزرگترین` hides the `ترین` boundary and one for `مردگان` hides the `گان` restore.
+- **The lexicons are now regenerable.** `scripts/extract_lexicons.py` could not reproduce `data/*.tsv`: the committed files carry rows no rule recovers — which of `زنها` and `آخوندها` is a base noun, whether `ست` is the copula, which `verbs.dat` rows are wrong. Each attempt at a rule also deleted real words (`آب‌بها`, `آبنکشیدهای`, `تنها`), and the committed file keeps 85 plurals of the same shape it removed 190 of. Those decisions now live in `data/*.curated.tsv`, applied last, so a run reproduces the tree byte for byte. `extract_lexicons.py --check` regenerates and diffs, and it exits 0.
+- The `--check` scratch directory (`data/regenerated/`) is excluded from the crate package and the sdist.
+- `tests/lexicons.rs` checks that a `.curated.tsv` restore row names a real lexicon row, so a typo cannot silently leave the generated row in place.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed
@@ -1671,7 +1684,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...v1.1.0
 [1.0.15]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.14...v1.0.15

@@ -23,3 +23,6 @@ __pycache__/
 # command that started them; keep them from showing up as untracked noise.
 /pip-*/
 /tmp*/
+
+# Scratch copies written by scripts/extract_lexicons.py --check.
+/data/regenerated/

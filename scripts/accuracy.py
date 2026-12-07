@@ -29,9 +29,9 @@ SETS = {
 }
 FLOORS = {
     ("UD-Seraji", "token F1"): 1.0,
-    ("UD-Seraji", "lemma"): 0.9319,
+    ("UD-Seraji", "lemma"): 0.9556,
     ("UD-PerDT", "token F1"): 0.9988,
-    ("UD-PerDT", "lemma"): 0.9445,
+    ("UD-PerDT", "lemma"): 0.9639,
     ("UD-Seraji", "sent F1"): 0.9853,
     ("UD-PerDT", "sent F1"): 0.9978,
 }
