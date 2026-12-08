@@ -133,9 +133,26 @@ impl Normalizer {
         let mut buf: Option<String> = None;
         let mut last_was_space = false;
         let mut last_was_zwnj = false;
+        // Digits inside a URL are not prose: `?y=1` is an address, and rewriting
+        // it to `?y=۱` produces a URL that no longer resolves. `ungroup_digits`
+        // and the other stages already know a URL is one token; this reuses the
+        // same detector rather than adding a third scanner.
+        let urls = crate::normalize_ops::unsplittable_spans(input);
+        let mut next_url = 0;
 
         for (byte_idx, ch) in input.char_indices() {
-            match self.classify_char(ch, last_was_space, last_was_zwnj) {
+            while next_url < urls.len() && byte_idx >= urls[next_url].1 {
+                next_url += 1;
+            }
+            let inside_url = urls
+                .get(next_url)
+                .is_some_and(|&(start, end)| byte_idx >= start && byte_idx < end);
+            let action = if inside_url && ch.is_ascii_digit() {
+                CharAction::Keep(ch)
+            } else {
+                self.classify_char(ch, last_was_space, last_was_zwnj)
+            };
+            match action {
                 CharAction::Keep(c) => {
                     if let Some(ref mut b) = buf {
                         b.push(c);
@@ -400,6 +417,34 @@ mod tests {
             let once = n.normalize(word).into_owned();
             assert_eq!(n.normalize(&once), once, "{word:?}");
         }
+    }
+
+    /// Digits inside a URL keep their ASCII form.
+    ///
+    /// `normalize` unifies digits because Persian prose mixes scripts, but a URL
+    /// is an address: `?y=1` rewritten to `?y=۱` is a different, unresolvable
+    /// URL. The detector is `normalize_ops::unsplittable_spans`, the same one
+    /// spacing uses, so a URL is one token for both stages.
+    #[test]
+    fn digits_inside_a_url_are_not_unified() {
+        let n = Normalizer::new(NormalizerConfig::default());
+        for url in [
+            "https://a.com/x?y=1",
+            "http://x.io/a2b",
+            "www.example.com/page2",
+            "C:/path/file1.txt",
+        ] {
+            assert_eq!(n.normalize(url), url, "{url:?} was rewritten");
+        }
+        // Prose digits still unify, including next to a URL.
+        assert_eq!(n.normalize("سال 1402").into_owned(), "سال ۱۴۰۲");
+        assert_eq!(
+            n.normalize("به https://a.com/x?y=1 نگاه کن").into_owned(),
+            "به https://a.com/x?y=1 نگاه کن"
+        );
+        // And a second pass changes nothing.
+        let once = n.normalize("https://a.com/x?y=1").into_owned();
+        assert_eq!(n.normalize(&once).into_owned(), once);
     }
 
     #[test]

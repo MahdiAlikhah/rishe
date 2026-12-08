@@ -8,6 +8,13 @@ release and verified by digest, so a floor compares like with like. A floor is
 the last measured score: raise it when a change improves the score, and treat a
 drop as a regression to fix rather than a floor to lower.
 
+`lemma` feeds each gold word to `lemmatize` on its own, so it cannot see context.
+`lemma (sentence)` runs `process` on the whole sentence and compares the aligned
+lemmas; that is the metric to read for anything context-aware. It is reported
+separately because it cannot be compared with `lemma`: UD splits clitics
+(`کشور` + `مان`) where Rishe keeps one token, and `process` normalizes first, so
+the two disagree on some tokens for reasons that are not errors.
+
 `scripts/benchmark.py` compares against Hazm and Shekar; this is the gate.
 """
 
@@ -34,6 +41,10 @@ FLOORS = {
     ("UD-PerDT", "lemma"): 0.9639,
     ("UD-Seraji", "sent F1"): 0.9853,
     ("UD-PerDT", "sent F1"): 0.9978,
+    # Measured on aligned tokens only; see the module docstring for why this is
+    # not comparable with `lemma`. Raise when a change improves it.
+    ("UD-Seraji", "lemma (sentence)"): 0.9503,
+    ("UD-PerDT", "lemma (sentence)"): 0.9535,
 }
 
 
@@ -107,6 +118,74 @@ def canon(lemma: str) -> str:
     return lemma.replace("‌", "").split("#")[0]  # UD verbs: "past#present"
 
 
+def sentence_lemma(pipe: Pipeline, data) -> tuple[float, int, int]:
+    """Lemma accuracy of `process`, comparing only tokens that align.
+
+    -> (accuracy, matched tokens, gold tokens)
+
+    A plain zip is not enough: UD and Rishe disagree on tokenisation for ~15% of
+    sentences (`کشور` + `مان` vs `کشورمان`), and a shifted comparison would score
+    every later token in the sentence wrong. `SequenceMatcher` finds the
+    substitutions and skips the insertions and deletions, so the number measures
+    lemmas rather than the tokenizer.
+    """
+    from difflib import SequenceMatcher
+
+    hit = matched = total = 0
+    for text, _, words in data:
+        doc = pipe.process(text)
+        gold = [w for w, _ in words]
+        total += len(gold)
+        matcher = SequenceMatcher(None, gold, doc.tokens, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag != "replace" and tag != "equal":
+                continue
+            for k in range(min(i2 - i1, j2 - j1)):
+                matched += 1
+                hit += canon(doc.lemmas[j1 + k]) == canon(words[i1 + k][1])
+    return (hit / matched if matched else 0.0), matched, total
+
+
+def selftest() -> int:
+    """Check the aligner against hand-computed cases.
+
+    The number this script reports is only as good as the alignment. A stale or
+    over-eager `SequenceMatcher` pairing would compare a lemma against the wrong
+    gold word and inflate the score, and nothing else in the repo would notice.
+    """
+    from difflib import SequenceMatcher
+
+    def aligned(gold, pred):
+        """The opcodes the scorer keeps: equal and replace, index-by-index."""
+        m = SequenceMatcher(None, gold, pred, autojunk=False)
+        return [(tag, i1, i2, j1, j2) for tag, i1, i2, j1, j2 in m.get_opcodes()
+                if tag in ("equal", "replace")]
+
+    # A pure substitution is compared, not skipped.
+    assert aligned(["a", "b"], ["a", "c"])[1][0] == "replace"
+    # An insertion in the prediction must not shift the comparison:
+    # `کشور` + `مان` (gold) is one token `کشورمان` (predicted), split the other way.
+    ops = aligned(["کشور", "مان", "و"], ["کشورمان", "و"])
+    assert [op[0] for op in ops] == ["replace", "equal"], ops
+    # The `equal` run still pairs the right indices.
+    assert ops[1][1:] == (2, 3, 1, 2), ops
+    # A deletion (gold has a token the prediction merged away) is skipped.
+    assert [op[0] for op in aligned(["x", "y"], ["xy"])] == ["replace"]
+
+    # And the scorer itself, on a fabricated pipeline, gives a known number.
+    class Fake:
+        lemmas = ["A", "B"]
+        tokens = ["a", "b"]
+
+        def process(self, _text):
+            return self
+
+    score, matched, total = sentence_lemma(Fake(), [("t", [], [("a", "A"), ("b", "B")])])
+    assert (score, matched, total) == (1.0, 2, 2), (score, matched, total)
+    print("accuracy: selftest ok")
+    return 0
+
+
 def main() -> int:
     pipe = Pipeline()
     failed = []
@@ -118,12 +197,17 @@ def main() -> int:
             "lemma": sum(canon(pipe.lemmatize(w)) == canon(g) for w, g in words) / len(words),
             "sent F1": sentence_f1(pipe, [text for text, _, _ in data]),
         }
+        aligned, matched, total = sentence_lemma(pipe, data)
+        scores["lemma (sentence)"] = aligned
         for metric, score in scores.items():
             floor = FLOORS[(label, metric)]
             mark = "" if score >= floor else f"  BELOW FLOOR {floor:.4f}"
-            print(f"{label:10} {metric:9} {score:.4f}{mark}")
+            print(f"{label:10} {metric:17} {score:.4f}{mark}")
             if score < floor:
                 failed.append(f"{label} {metric}")
+        # Alignment coverage, so a drop here is visible rather than hidden.
+        print(f"{label:10} {'  aligned tokens':17} {matched}/{total} "
+              f"({matched / total:.1%} of gold)")
     if "--check" in sys.argv and failed:
         print("regressed: " + ", ".join(failed), file=sys.stderr)
         return 1
@@ -131,4 +215,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(selftest())
     sys.exit(main())

@@ -18,7 +18,8 @@ Reproduce with `python scripts/benchmark.py` (downloads the corpora on first run
 - Lemma accuracy is exact match against the UD lemma (past-stem side of
   `past#present`), with each gold word lemmatized in isolation and without
   pre-normalization. The `identity` column predicts the word itself; it shows
-  how much of the score is free.
+  how much of the score is free. A separate `lemma (sentence)` metric runs the
+  whole sentence through `process`; see "Sentence-level lemmas" below.
 - Rishe's lexicons derive from Hazm's data files, so the Rishe/Hazm lemma
   comparison is not independent.
 
@@ -45,6 +46,65 @@ Seraji and ~6.3 on PerDT. Releases 1.0.4–1.0.15 had lost about 1.9 points
 unnoticed; CI now runs `scripts/accuracy.py --check`, which fails if either
 Rishe score here drops. Shekar's lemmas score below the identity baseline
 on Seraji.
+
+### Sentence-level lemmas
+
+The table above feeds each gold word to `lemmatize` on its own, so it cannot
+see context. `scripts/accuracy.py` also reports `lemma (sentence)`, which runs
+`process` over the whole sentence and compares the aligned lemmas:
+
+| dataset | aligned tokens | Rishe |
+|---|---|---|
+| UD-Seraji | 15933 / 16021 (99.5%) | **0.9504** |
+| UD-PerDT | 23838 / 24131 (98.8%) | **0.9535** |
+
+Read it as a separate number, not as a worse score. UD splits clitics
+(`کشور` + `مان`) where Rishe keeps one token, and `process` normalizes before
+lemmatizing (`بُت` → `بت`), so a few tokens differ for reasons that are neither
+model error nor annotation error. Alignment uses `SequenceMatcher`, skipping
+tokens that have no counterpart rather than shifting every later comparison.
+
+**The two numbers are currently equivalent.** No lemma in either treebank
+changes when the sentence is available — the pipeline is word-by-word — so
+`sentence-level` measures the same behaviour through a wider lens. It exists so
+that a context-aware change would be visible; today it would not move.
+
+### What the remaining error is made of
+
+The 1,579 lemma errors across both sets (710 Seraji, 869 PerDT) split into three
+classes. Two of them cannot be reached by a rule, which is why the rules-based
+number stops where it does.
+
+| class | errors | what it is |
+|---|---|---|
+| treebank disagreement | 624 | the same spelling has different gold lemmas, with no reading above 90% |
+| needs part of speech | 122 | `کند` "slow" vs `کند` "does"; both are real words |
+| long-tail morphology | 833 | compound verbs, rare inflection, no shared cause |
+
+The disagreement class is the largest and is not recoverable. Seraji labels `شد`
+as `کرد`, PerDT labels the same spelling `شد` or `کرد`, and the following token
+is identical in both (`.` dominates, then `،`, `و`, `که`). Any rule there would
+be learning which corpus a token came from, not Persian.
+
+The part-of-speech class is homographs whose output is a real word: `رود`
+"river" (223M occurrences) and `رود` "goes". `word_freq.tsv` is keyed by
+**surface**, so its counts cover both readings and cannot separate them —
+comparing the surface count against the gold lemma's count would pick gold in 8
+of these 122. Settling them needs a POS model, and the base install is
+model-free by design.
+
+What was measured and rejected, so it is not re-derived:
+
+- **A curated override table** fixed +0.30 / +0.72, but the 95 rows came *from*
+  the test sets rather than from training data. Shipping it would make the
+  published number partly memorised. Only 14 of the rows are writable as
+  `nouns.tsv` lemma rows at all (the rest target verb lemmas), worth +0.0004.
+- **Contextual disambiguation** has a ceiling of +1.34 / +0.21 if the context
+  were perfect, but the neighbour signal does not separate the readings.
+
+The bar for reopening: derive from UD **train**, require both treebanks to agree,
+apply once, measure once. That is how the 499 lemma pairs in `data/nouns.tsv`
+were built, and it is why 0.9320 → 0.9557 and 0.9445 → 0.9640 are trustworthy.
 
 ## Speed (ms per sentence, 1000 PerDT sentences)
 

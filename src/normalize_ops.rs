@@ -755,6 +755,30 @@ fn insert_space_before_openers(chars: Vec<char>) -> Vec<char> {
     out
 }
 
+/// Byte ranges that hold a URL, a path or a file name.
+///
+/// `unsplittable_tokens` marks characters; this returns the same spans as byte
+/// offsets, which is what a caller iterating `char_indices` needs.
+pub(crate) fn unsplittable_spans(input: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = input.chars().collect();
+    let flags = unsplittable_tokens(&chars);
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut offset = 0;
+    for (i, ch) in chars.iter().enumerate() {
+        if flags[i] {
+            start.get_or_insert(offset);
+        } else if let Some(begin) = start.take() {
+            spans.push((begin, offset));
+        }
+        offset += ch.len_utf8();
+    }
+    if let Some(begin) = start {
+        spans.push((begin, offset));
+    }
+    spans
+}
+
 /// Indices that sit inside a token spacing must not split.
 ///
 /// A URL, a path or a file name is one token: splitting `https://rishe.example/docs`
@@ -1661,6 +1685,72 @@ mod tests {
         assert!(is_persian_letter(ZWNJ));
         assert!(!is_persian_letter('x'));
         assert!(!is_punctuation('\u{10FFFF}'));
+    }
+
+    /// No spacing stage may delete a Persian letter.
+    ///
+    /// Spacing is allowed to add, move and collapse whitespace, and the
+    /// character stages rewrite letters deliberately (`ة` -> `ه`, diacritics,
+    /// presentation forms). What no stage may do is *lose* one: that shows up as
+    /// a mangled word, and the ten hand-written spacing tests only cover the
+    /// cases someone thought of. This walks the stages over text built from the
+    /// characters they treat specially, and fails if a letter disappears.
+    #[test]
+    fn spacing_never_drops_a_persian_letter() {
+        // Every character the spacing and cleaning passes react to, plus words
+        // they are known to touch.
+        const SOUP: &[&str] = &[
+            "سلام،دنیا",
+            "کتاب(خوب)",
+            "[a]",
+            "{x}",
+            "«نقل»",
+            "»",
+            "«",
+            "a:b",
+            "f(a,b)",
+            "3.5",
+            "12-34",
+            "۱۲-۳۴",
+            "x\n\ny",
+            "a\rb",
+            "  فاصله  ",
+            "یک.دو",
+            "یک. دو",
+            "الف\nب",
+            "« ",
+            " »",
+            "خانه\u{200C}ی من",
+            "خانه ی من",
+            "کتاب\u{200C}ها",
+            "کتاب ها",
+            "می\u{200C}روم",
+            "می روم",
+            "آب\u{200C}میوه",
+            "آب میوه",
+            "\u{200F}سلام\u{200B}  دنیا\u{200C}  خوب\u{200F}",
+        ];
+        let letters = |text: &str| -> Vec<char> {
+            text.chars()
+                .filter(|ch| ('\u{600}'..='\u{6FF}').contains(ch) && ch.is_alphabetic())
+                .collect()
+        };
+        for input in SOUP {
+            // The character stage deliberately rewrites some letters, so compare
+            // from its output onward: spacing must preserve *that* text.
+            let normalized = alphabet(input);
+            for (name, out) in [
+                ("orthographic_spacing", orthographic_spacing(&normalized)),
+                ("punctuation_spacing", punctuation_spacing(&normalized)),
+                ("spacing", spacing(&normalized, &MorphologyEngine::new())),
+            ] {
+                assert_eq!(
+                    letters(&normalized),
+                    letters(&out),
+                    "{name} changed the letters of {input:?}: {normalized:?} -> {out:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -9,6 +9,25 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-07
+
+### Fixed
+
+- **`normalize` no longer rewrites digits inside a URL.** `https://a.com/x?y=1` came back as `https://a.com/x?y=۱`, which is a different address and does not resolve. Digit unification is for prose (`سال 1402` → `سال ۱۴۰۲`) and a URL is not prose. The guard reuses `normalize_ops::unsplittable_spans`, the detector spacing already used, so a URL is one token for both stages instead of needing a third scanner. Prose digits, including ones next to a URL, still unify.
+
+  Not covered: a bare host with a path and no scheme (`a.com/p1q`) is still rewritten, because `unsplittable_tokens` requires `://`, a `www.` prefix, or both `:` and `/`. That is a pre-existing gap in the detector, unchanged here.
+
+### Added
+
+- **`scripts/accuracy.py` reports `lemma (sentence)`.** The existing `lemma` metric feeds each gold word to `lemmatize` on its own, so no context-aware change was measurable. The new metric runs `process` over the whole sentence and compares the aligned lemmas: 0.9504 (Seraji) and 0.9535 (PerDT). It is a separate number rather than a replacement, because UD splits clitics (`کشور` + `مان`) where Rishe keeps one token and `process` normalizes first (`بُت` → `بت`), so the two disagree on tokens that are not errors. Alignment uses `SequenceMatcher` and covers 99.5% / 98.8% of gold tokens instead of the 86% / 83% a plain `zip` reaches; `--selftest` checks the aligner against hand-computed cases.
+- The gate also prints alignment coverage and fails if either sentence-level score drops below its floor.
+- `normalize_ops` has a property test that no spacing stage drops a Persian letter. The ten hand-written spacing tests only covered cases someone thought of; this walks the stages over text built from the characters they react to.
+- `docs/BENCHMARKS.md` records what the remaining UD lemma error is made of and which improvements were measured and rejected, so it is not re-derived.
+
+### Changed
+
+- No lemma changes: measured across both treebanks, zero tokens lemmatize differently when the sentence is available. The pipeline is still word-by-word, so `lemma (sentence)` measures the same behaviour through a wider lens. It exists so that a context-aware change would be visible; today it would not move.
+
 ## [1.1.2] - 2026-12-07
 
 ### Fixed
@@ -1684,7 +1703,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/MahdiAlikhah/rishe/compare/v1.0.15...v1.1.0
