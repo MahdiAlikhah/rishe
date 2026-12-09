@@ -1,0 +1,37 @@
+name: Wrong output
+description: Rishe normalized, tokenized, lemmatized or formalized something wrong.
+labels: ["wrong-output"]
+body:
+  - type: textarea
+    id: input
+    attributes:
+      label: Input text
+      description: The exact text you passed in.
+    validations:
+      required: true
+  - type: input
+    id: call
+    attributes:
+      label: Function or command
+      placeholder: rishe.lemmatize / Pipeline.process / rishe normalize
+    validations:
+      required: true
+  - type: textarea
+    id: got
+    attributes:
+      label: What Rishe returned
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rishe version
+      description: "`python -c \"import rishe; print(rishe.__version__)\"`"
+    validations:
+      required: true

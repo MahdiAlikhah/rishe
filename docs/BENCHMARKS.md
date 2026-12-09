@@ -317,11 +317,10 @@ queries the two order candidates closely but not identically — Kendall tau 0.9
 bit-identical, and compare logits only within one runtime. The reranker's value is
 the ordering, not the number.
 
-**Caveat on reproducibility:** unlike the sections above, these retrieval and
-reranker numbers have **no script in this repository** — they were measured in a
-notebook against a marimo kernel. Promoting that evaluation into `scripts/` is
-tracked in `training/ROADMAP.md` (P2). Treat the ratios as measured but not yet
-re-derivable here.
+**Caveat on reproducibility:** the retrieval table above is reproduced by
+`scripts/benchmark_retrieval.py`, but the reranker numbers have **no script in
+this repository yet** — they were measured in a notebook against a marimo kernel.
+Treat the reranker ratios as measured but not yet re-derivable here.
 
 
 ## Not measured
@@ -329,8 +328,9 @@ re-derivable here.
 - Sentence splitting: an earlier metric compared sentence *counts*, which
   cannot distinguish systems; it has been removed rather than replaced.
 - Informal → formal conversion and ezafe detection have no gold data here.
-- Hazm and Shekar offer features Rishe does not (POS tagging, NER, parsing,
-  classifiers). Use them for those. Embedding *quality* is measured above on
+- POS tagging, NER and dependency parsing ship as optional Rishe model packs
+  (see [MODEL_BENCHMARKS.md](MODEL_BENCHMARKS.md)); they are not compared here
+  against Hazm or Shekar, and the base install has none of them. Embedding *quality* is measured above on
   FarsTail (entailment) and MIRACL fa dev (retrieval); there is still no
   head-to-head embedding comparison against another Persian embedding here, so
   the retrieval numbers show what the pack does, not how it ranks against a

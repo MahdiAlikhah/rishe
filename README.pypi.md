@@ -13,7 +13,7 @@ dependencies, and the base pipeline needs no model downloads.
   </a>
 </p>
 
-[Persian README](https://github.com/MahdiAlikhah/rishe/blob/main/README.fa.md)
+[Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe) · [Migrating from Hazm](https://github.com/MahdiAlikhah/rishe/blob/main/docs/migrating-from-hazm.md) · [Persian README](https://github.com/MahdiAlikhah/rishe/blob/main/README.fa.md)
 
 ## Install
 
@@ -272,6 +272,8 @@ rishe hub remove pos-compact
 - [API](https://github.com/MahdiAlikhah/rishe/blob/main/docs/api.md)
 - [CLI](https://github.com/MahdiAlikhah/rishe/blob/main/docs/cli.md)
 - [Drop-in classes](https://github.com/MahdiAlikhah/rishe/blob/main/docs/compat.md)
+- [Migrating from Hazm](https://github.com/MahdiAlikhah/rishe/blob/main/docs/migrating-from-hazm.md)
+- [Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe)
 - [Exit codes](https://github.com/MahdiAlikhah/rishe/blob/main/docs/errors.md)
 - [Serve protocol](https://github.com/MahdiAlikhah/rishe/blob/main/docs/serve-schema.md)
 - [Stability](https://github.com/MahdiAlikhah/rishe/blob/main/docs/STABILITY.md)

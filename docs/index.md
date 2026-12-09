@@ -23,8 +23,9 @@ rishe.process(text).formal_text  # 'آن گفت فردا می‌رود کتاب�
 ```
 
 See the [README](https://github.com/MahdiAlikhah/rishe) for the full feature
-list, the [CLI](cli.md) for command-line usage, the [API](api.md) reference, the
+list, the [Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe), the [CLI](cli.md) for command-line usage, the [API](api.md) reference, the
 [drop-in classes](compat.md) for the classic class API, the
+[Hazm migration guide](migrating-from-hazm.md), the
 [embeddings and semantic search](embeddings.md) guide, and the
 [benchmarks](BENCHMARKS.md) for comparisons with Hazm and Shekar. Model cards for
 the embedding packs and the dependency parser are in

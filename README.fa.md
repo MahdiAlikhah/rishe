@@ -8,6 +8,8 @@
 
 **پردازش زبان فارسی با هسته‌ی Rust.**
 
+[دموی آنلاین در مرورگر](https://huggingface.co/spaces/MahdiAlikhah/rishe) · [راهنمای مهاجرت از Hazm](https://github.com/MahdiAlikhah/rishe/blob/main/docs/migrating-from-hazm.md)
+
 ریشه متن خام فارسی را به داده‌ی ساخت‌یافته تبدیل می‌کند: متن نرمال‌شده،
 توکن‌ها، جمله‌ها، لم‌ها، نشانه‌های اضافه، ریشه و شکل‌های صرفی. یک موتور واحد
 برای پایتون و Rust.
@@ -120,6 +122,8 @@ for entity in pipe.ner("سرلشگر فیروزآبادی به پادشاه عر
 - [API راهنمای](https://github.com/MahdiAlikhah/rishe/blob/main/docs/api.md)
 - [CLI راهنمای](https://github.com/MahdiAlikhah/rishe/blob/main/docs/cli.md)
 - [کلاس‌های سازگار](https://github.com/MahdiAlikhah/rishe/blob/main/docs/compat.md)
+- [راهنمای مهاجرت از Hazm](https://github.com/MahdiAlikhah/rishe/blob/main/docs/migrating-from-hazm.md)
+- [دموی آنلاین](https://huggingface.co/spaces/MahdiAlikhah/rishe)
 - [بنچمارک‌ها](https://github.com/MahdiAlikhah/rishe/blob/main/docs/BENCHMARKS.md)
 - [کارت‌های مدل](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_CARDS.md)
 - [بردارها و جست‌وجوی معنایی](https://github.com/MahdiAlikhah/rishe/blob/main/docs/embeddings.md)

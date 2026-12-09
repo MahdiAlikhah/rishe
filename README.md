@@ -13,6 +13,8 @@
 </p>
 
 <p align="center">
+  <a href="https://huggingface.co/spaces/MahdiAlikhah/rishe">Live Demo</a> ·
+  <a href="docs/migrating-from-hazm.md">Migrating from Hazm</a> ·
   <a href="README.fa.md">فارسی</a> ·
   <a href="README.pypi.md">Python</a> ·
   <a href="README.crates.md">Rust</a>
@@ -113,9 +115,13 @@ The core, feature and model-pack benchmarks live in the docs:
 
 ## Docs
 
-- [API](docs/api.md) · [CLI](docs/cli.md) · [Drop-in classes](docs/compat.md)
+- [API](docs/api.md) · [CLI](docs/cli.md) · [Drop-in classes](docs/compat.md) · [Migrating from Hazm](docs/migrating-from-hazm.md)
 - [Exit codes](docs/errors.md) · [Serve protocol](docs/serve-schema.md) · [Stability](docs/STABILITY.md)
-- [Embeddings](docs/embeddings.md) · [Documentation index](docs/index.md)
+- [Embeddings](docs/embeddings.md) · [Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe) · [Documentation index](docs/index.md)
+
+## Feedback
+
+Bug reports and [wrong-output reports](https://github.com/MahdiAlikhah/rishe/issues/new?template=wrong-output.yml) are welcome; pull requests are not accepted.
 
 ## License
 

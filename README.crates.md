@@ -6,7 +6,7 @@
 
 Fast Persian NLP and morphology for Rust.
 
-[Persian README](https://github.com/MahdiAlikhah/rishe/blob/main/README.fa.md)
+[Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe) · [Persian README](https://github.com/MahdiAlikhah/rishe/blob/main/README.fa.md)
 
 ## Install
 
@@ -17,7 +17,8 @@ cargo add rishe
 The default crate and the `python` feature build on Rust 1.88: older toolchains
 stop at `icu_collections@2.4.0 requires rustc 1.88`. The optional `models`
 feature adds POS, NER, ezafe and dependency-parsing pack inference and needs
-Rust 1.91 (`tract@0.23.9`). Newer stable toolchains work.
+Rust 1.91 (`tract@0.23.9`). The published Python package is built with
+`models`, so building it from source needs 1.91 too. Newer stable toolchains work.
 
 ```bash
 cargo install rishe
@@ -168,6 +169,7 @@ println!("{}", embeddings.sentence_similarity("این کتاب خوب است", "
 ## Docs
 
 - [docs.rs](https://docs.rs/rishe)
+- [Live Demo](https://huggingface.co/spaces/MahdiAlikhah/rishe)
 - [Benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/BENCHMARKS.md)
 - [Model-pack benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_BENCHMARKS.md)
 - [Model cards](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_CARDS.md)

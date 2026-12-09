@@ -5,6 +5,8 @@ building the extension):
 
 ```bash
 python examples/basic.py
-python examples/masking_keywords.py
-python examples/embeddings.py     # needs the rishe-embed-fa-300-v2 pack
+python examples/informal_cleanup.py   # messy informal text -> formal tokens and lemmas
+python examples/masking_keywords.py   # search/RAG prep: mask PII, extract keywords
+python examples/embeddings.py         # search/RAG similarity; needs the rishe-embed-fa-300-v2 pack
+python examples/ner.py                # needs: rishe hub pull ner-compact
 ```

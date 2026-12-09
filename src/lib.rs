@@ -1998,6 +1998,58 @@ mod tests {
     }
 
     #[test]
+    fn colloquial_raftan_and_amadan_formalize() {
+        let nlp = Pipeline::create(true, true, true);
+        for (input, want_formal, want_lemma) in [
+            ("میره", "می\u{200C}رود", "رفت"),
+            ("میاد", "می\u{200C}آید", "آمد"),
+            ("می\u{200C}آد", "می\u{200C}آید", "آمد"),
+            ("نمیاد", "نمی\u{200C}آید", "آمد"),
+            ("میام", "می\u{200C}آیم", "آمد"),
+            ("میای", "می\u{200C}آیی", "آمد"),
+            ("میاین", "می\u{200C}آیید", "آمد"),
+            ("می\u{200C}آین", "می\u{200C}آیید", "آمد"),
+            ("می\u{200C}آن", "می\u{200C}آیند", "آمد"),
+            // Informal-stem verbs formerly shadowed by 0/0 rows in nouns.tsv.
+            ("میده", "می\u{200C}دهد", "داد"),
+            ("میدن", "می\u{200C}دهند", "داد"),
+            ("میدی", "می\u{200C}دهی", "داد"),
+            ("میرین", "می\u{200C}روید", "رفت"),
+            ("میشینه", "می\u{200C}نشیند", "نشست"),
+            ("میمونه", "می\u{200C}ماند", "ماند"),
+            ("میمونی", "می\u{200C}مانی", "ماند"),
+            ("نمیده", "نمی\u{200C}دهد", "داد"),
+            ("نمیدن", "نمی\u{200C}دهند", "داد"),
+            ("نمیدی", "نمی\u{200C}دهی", "داد"),
+            ("بتونی", "بتوانی", "توانست"),
+            ("بذاره", "بگذارد", "گذارد"),
+            ("بشینی", "بنشینی", "نشست"),
+            ("بگم", "بگویم", "گفت"),
+            ("بگه", "بگوید", "گفت"),
+            ("بگی", "بگویی", "گفت"),
+            // Regular-stem colloquial and ZWNJ-less formal verbs vetoed from nouns.tsv.
+            ("میدانه", "می\u{200C}داند", "دانست"),
+            ("میرسن", "می\u{200C}رسند", "رسید"),
+            ("ببینن", "ببینند", "دید"),
+            ("بخوره", "بخورد", "خورد"),
+            ("بشکنه", "بشکند", "شکست"),
+            ("بیاره", "بیاورد", "آورد"),
+            ("میکنم", "می\u{200C}کنم", "کرد"),
+            ("میدانم", "می\u{200C}دانم", "دانست"),
+            ("میگوید", "می\u{200C}گوید", "گفت"),
+            ("نمیآید", "نمی\u{200C}آید", "آمد"),
+        ] {
+            let doc = nlp.process(input);
+            assert_eq!(doc.formal_text, want_formal, "formal({input:?})");
+            assert_eq!(doc.lemmas, [want_lemma], "lemma({input:?})");
+        }
+        // Formal lookalikes stay untouched.
+        assert_eq!(nlp.process("میان").formal_text, "میان");
+        assert_eq!(nlp.process("می\u{200C}آیم").formal_text, "می\u{200C}آیم");
+        assert_eq!(nlp.process("میناوند").formal_text, "میناوند");
+    }
+
+    #[test]
     fn lexicalized_nouns_ending_in_he_are_not_participle_stems() {
         // The stoplist keeps a noun from lemmatizing through a verb stem that only
         // looks like the rest of the word.

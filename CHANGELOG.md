@@ -9,6 +9,23 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-09
+
+### Fixed
+
+- **Colloquial `رفتن`/`آمدن` and shadowed verb forms now formalize and lemmatize.**
+  - Added 38 curated entries to `data/informal_words.curated.tsv` for `میره` (`می‌رود`), colloquial `آمدن` forms (`میاد`/`می‌آد`/`نمیاد`/`میام`/`میای`/`میاین`/`می‌آین`/`می‌آن` → `می‌آید`/`می‌آیم`/`می‌آیی`/`می‌آیید`/`می‌آیند`, also fixing the previous wrong `می‌آین` → `می‌آید` and `می‌آن` → `می‌آند` rewrites), `بیاره` (`بیاورد`), and 16 informal-stem verbs (`میده`, `میدن`, `میدی`, `میرین`, `میشینه`, `میمونه`, `میمونی`, `نمیده`, `نمیدن`, `نمیدی`, `بتونی`, `بذاره`, `بشینی`, `بگم`, `بگه`, `بگی`) that were shadowed by zero-frequency Hazm noun entries.
+  - Vetoed 62 zero-frequency, untagged (`0\t0`) Hazm verb rows from `data/nouns.curated.tsv` (24 common colloquial verbs such as `میدانه`, `میرسن`, `ببینن`, `بخوره`, `بشکنه`, `بگیرن`, plus 38 ZWNJ-less formal verbs such as `میکنم`, `میدانم`, `میگوید`, `میشوم`, `نمیآید`) so they formalize with ZWNJ and lemmatize to their verb stems instead of staying bare nouns.
+  - Real formal words and homographs (`میان`, `می‌آیم`, `بتونه`, `بدن`, `بره`, `بخوان`, `بخواه`, `بده`, `میناوند`) remain untouched. UD-Seraji and UD-PerDT accuracy numbers are unchanged.
+- **Stale documentation fixed.** Updated `docs/BENCHMARKS.md` to reflect that POS, NER and dependency parsing ship as optional packs, that `scripts/benchmark_retrieval.py` reproduces the retrieval table (only reranker numbers lack an in-repo script), and removed the broken reference to the gitignored `training/ROADMAP.md`. Clarified in `README.crates.md` that building the Python package from source needs Rust 1.91.
+
+### Added
+
+- **Hazm migration guide (`docs/migrating-from-hazm.md`)** with a drop-in import swap, side-by-side table for `rishe.compat` vs. native APIs, behavioural differences, and reproducible benchmarks.
+- **Browser demo** linked across the READMEs (`https://huggingface.co/spaces/MahdiAlikhah/rishe`).
+- **Two runnable examples:** `examples/informal_cleanup.py` (wired into CI's `examples` job) and `examples/ner.py`, with `examples/README.md` updated.
+- **Wrong-output GitHub issue template** (`.github/ISSUE_TEMPLATE/wrong-output.yml`) and a Feedback section in `README.md`.
+
 ## [1.1.3] - 2026-12-07
 
 ### Fixed
