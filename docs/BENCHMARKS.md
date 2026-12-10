@@ -317,10 +317,12 @@ queries the two order candidates closely but not identically — Kendall tau 0.9
 bit-identical, and compare logits only within one runtime. The reranker's value is
 the ordering, not the number.
 
-**Caveat on reproducibility:** the retrieval table above is reproduced by
-`scripts/benchmark_retrieval.py`, but the reranker numbers have **no script in
-this repository yet** — they were measured in a notebook against a marimo kernel.
-Treat the reranker ratios as measured but not yet re-derivable here.
+**Reproducing the reranker row:** run
+`python scripts/benchmark_retrieval.py --reranker rishe-rerank-mmarco-minilmv2 --top-k 50`
+against the cached passage vectors (pulls nothing unless MIRACL shards are missing).
+The table figures above were originally recorded through onnxruntime; the script
+runs the shipped pack through tract, so expect the slight ordering spread noted
+above.
 
 
 ## Not measured

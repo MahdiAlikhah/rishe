@@ -4,6 +4,7 @@
     python scripts/benchmark_retrieval.py                 # needs a vector cache
     python scripts/benchmark_retrieval.py --encode        # build the cache (hours)
     python scripts/benchmark_retrieval.py --limit 5000    # laptop smoke run
+    python scripts/benchmark_retrieval.py --reranker rishe-rerank-mmarco-minilmv2 --top-k 50
 
 Data: MIRACL Persian dev split, **Apache-2.0** and ungated: 632 queries, 1,314
 relevance judgements, 2,207,172 passages. This is the task the sentence-encoder
@@ -167,6 +168,27 @@ def recall(ranked, judged, k):
     return len(relevant & set(ranked[:k])) / len(relevant)
 
 
+def score_rankings(rankings, queries, judged):
+    ndcgs, r10, r100 = [], [], []
+    for ranked, (qid, _) in zip(rankings, queries):
+        relevant = judged.get(qid, {})
+        ndcgs.append(ndcg(ranked, relevant, 10))
+        r10.append(recall(ranked, relevant, 10))
+        r100.append(recall(ranked, relevant, 100))
+    return (
+        float(np.mean(ndcgs)),
+        float(np.mean([v for v in r10 if v is not None] or [0.0])),
+        float(np.mean([v for v in r100 if v is not None] or [0.0])),
+    )
+
+
+def rerank_shortlist(query, candidates, texts, score_pair):
+    # Score one pair at a time: batch padding shifts cross-encoder logits (~-0.25).
+    scored = [(score_pair(query, texts[docid]), docid) for docid in candidates]
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [docid for _, docid in scored]
+
+
 def selftest():
     """Hand-computed values, because a metric that only returns 0.0 looks fine."""
     # Perfect ranking of one relevant document: nDCG is 1.0.
@@ -188,6 +210,15 @@ def selftest():
     assert recall(["a"], {}, 10) is None
     # Grades are thresholded at >0: a 0 score is not relevant.
     assert recall(["a"], {"a": 0, "b": 1}, 10) == 0.0
+    # Reranker reorders a shortlist descending by logit without dropping ids.
+    reordered = rerank_shortlist(
+        "q", ["d1", "d2", "d3"], {"d1": "low", "d2": "high", "d3": "mid"},
+        lambda _q, text: {"low": -1.0, "mid": 0.2, "high": 3.5}[text],
+    )
+    assert reordered == ["d2", "d3", "d1"]
+    m_before = score_rankings([["d1", "d2", "d3"]], [("q1", "q")], {"q1": {"d2": 1}})
+    m_after = score_rankings([reordered], [("q1", "q")], {"q1": {"d2": 1}})
+    assert m_after[0] == 1.0 and m_after[0] > m_before[0]
     print("benchmark_retrieval: selftest ok")
 
 
@@ -201,6 +232,10 @@ def main():
     parser.add_argument("--limit", type=int, default=0,
                         help="passages to encode; 0 means the whole corpus")
     parser.add_argument("--cache", default=str(DATA / "passages-e5-small.npy"))
+    parser.add_argument("--reranker", default="none",
+                        help="cross-encoder pack (or path) to rerank the encoder's top-k; 'none' to skip")
+    parser.add_argument("--top-k", type=int, default=50,
+                        help="encoder candidates per query passed to --reranker (default: 50)")
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--selftest", action="store_true",
                         help="check the metrics against hand-computed values")
@@ -232,6 +267,17 @@ def main():
                                 else hub.path(args.static))
         except (FileNotFoundError, RuntimeError, ValueError) as error:
             print(f"(skipping the static row: {error})")
+
+    reranker = None
+    if args.reranker.lower() != "none":
+        if args.top_k < 1:
+            raise SystemExit("--top-k must be at least 1")
+        try:
+            rr_source = Path(args.reranker)
+            reranker = ModelPack(rr_source if rr_source.is_dir() else hub.path(args.reranker))
+        except (FileNotFoundError, RuntimeError, ValueError) as error:
+            print(f"{error}\n\nPull it first: python -m rishe.cli hub pull {args.reranker}")
+            return 1
 
     cache = Path(args.cache)
     static_cache = cache.with_name(cache.stem + "-static.npy")
@@ -294,18 +340,29 @@ def main():
     print()
     print("| system | nDCG@10 | R@10 | R@100 |")
     print("|---|---|---|---|")
+    encoder_rankings = None
     for name, label, system_scores in systems:
-        ndcgs, r10, r100 = [], [], []
-        for row, (qid, _) in zip(system_scores, queries):
-            order = np.argsort(-row)[:100]
-            ranked = [docids[i] for i in order]
-            relevant = judged.get(qid, {})
-            ndcgs.append(ndcg(ranked, relevant, 10))
-            r10.append(recall(ranked, relevant, 10))
-            r100.append(recall(ranked, relevant, 100))
-        print(f"| `{label}` | {np.mean(ndcgs):.4f} | "
-              f"{np.mean([v for v in r10 if v is not None] or [0]):.4f} | "
-              f"{np.mean([v for v in r100 if v is not None] or [0]):.4f} |")
+        rankings = [
+            [docids[i] for i in np.argsort(-row)[:max(100, args.top_k)]]
+            for row in system_scores
+        ]
+        if name == "encoder":
+            encoder_rankings = rankings
+        mean_ndcg, mean_r10, mean_r100 = score_rankings(rankings, queries, judged)
+        print(f"| `{label}` | {mean_ndcg:.4f} | {mean_r10:.4f} | {mean_r100:.4f} |")
+
+    if reranker is not None and encoder_rankings is not None:
+        shortlists = [ranked[:args.top_k] for ranked in encoder_rankings]
+        needed = {docid for sl in shortlists for docid in sl}
+        texts = {docid: text for docid, text in passages(args.limit) if docid in needed}
+        reranked = []
+        for idx, ((_, query_text), sl) in enumerate(zip(queries, shortlists), 1):
+            reranked.append(rerank_shortlist(query_text, sl, texts, reranker.score_pairs))
+            if idx % 100 == 0:
+                print(f"  reranked {idx}/{len(queries)}", file=sys.stderr, flush=True)
+        mean_ndcg, mean_r10, mean_r100 = score_rankings(reranked, queries, judged)
+        print(f"| `{args.pack}` + `{args.reranker}` (top-{args.top_k}) | "
+              f"{mean_ndcg:.4f} | {mean_r10:.4f} | {mean_r100:.4f} |")
     return 0
 
 
