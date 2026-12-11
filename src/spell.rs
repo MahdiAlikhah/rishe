@@ -117,7 +117,8 @@ impl SpellChecker {
                 || self.contains(token.text)
                 || !token.text.chars().any(|ch| ALPHABET.contains(&ch))
                 // Last, and only for a real candidate: a word the morphology can
-                // read is a form of a known word, not a misspelling.
+                // read (including 3sg past verbs whose lemma equals themselves) is not a misspelling.
+                || morphology.is_verb_form(token.text)
                 || morphology.lemmatize(token.text).as_ref() != token.text;
             if keep {
                 out.push(token.text.to_string());
@@ -254,6 +255,8 @@ mod tests {
         // guard keeps every word it can analyse.
         assert_eq!(checker.correct("زنگ زدم"), "زنگ زدم");
         assert_eq!(checker.correct("در را بستم"), "در را بستم");
+        assert_eq!(checker.correct("در را بست"), "در را بست");
+        assert_eq!(checker.correct("او بازنگشت"), "او بازنگشت");
         // A real misspelling is still fixed.
         assert_eq!(checker.correct("سسلام"), "سلام");
     }

@@ -102,6 +102,23 @@ impl Tokenizer {
                     kind: TokenKind::Word,
                 });
             } else if ch.is_numeric() {
+                if ch.is_ascii_digit() {
+                    let cluster: Vec<char> = input[start_idx..].chars().take(4).collect();
+                    if let Some(len) = crate::maskers::emoji_end(&cluster, 0) {
+                        let end_idx =
+                            start_idx + cluster[..len].iter().map(|c| c.len_utf8()).sum::<usize>();
+                        for _ in 0..len {
+                            chars.next();
+                        }
+                        tokens.push(Token {
+                            text: &input[start_idx..end_idx],
+                            start: start_idx,
+                            end: end_idx,
+                            kind: TokenKind::Punctuation,
+                        });
+                        continue;
+                    }
+                }
                 let mut end_idx = start_idx + ch.len_utf8();
                 chars.next();
 
@@ -130,8 +147,21 @@ impl Tokenizer {
                     kind: TokenKind::Number,
                 });
             } else {
-                let end_idx = start_idx + ch.len_utf8();
-                chars.next();
+                let mut end_idx = start_idx + ch.len_utf8();
+                if !ch.is_ascii() || matches!(ch, '#' | '*') {
+                    let cluster: Vec<char> = input[start_idx..].chars().take(32).collect();
+                    if let Some(len) = crate::maskers::emoji_end(&cluster, 0) {
+                        end_idx =
+                            start_idx + cluster[..len].iter().map(|c| c.len_utf8()).sum::<usize>();
+                        for _ in 0..len {
+                            chars.next();
+                        }
+                    } else {
+                        chars.next();
+                    }
+                } else {
+                    chars.next();
+                }
                 tokens.push(Token {
                     text: &input[start_idx..end_idx],
                     start: start_idx,

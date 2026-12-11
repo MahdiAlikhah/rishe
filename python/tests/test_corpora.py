@@ -46,6 +46,17 @@ class CorpusReadersTest(unittest.TestCase):
             sentence = list(ConlluReader(path))[0]
         self.assertEqual(sentence.id, "1")
 
+    def test_conllu_malformed_head_and_empty_pairs(self):
+        bad = "1\tکتاب\tکتاب\tNOUN\tN\t\t--1\troot\t_\t\n2\tخوب\tخوب\tADJ\t_\t_\t²\tamod\t_\t_\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bad.conllu"
+            path.write_text(bad, encoding="utf-8")
+            sentence = list(ConlluReader(path))[0]
+        self.assertIsNone(sentence.tokens[0].head)
+        self.assertIsNone(sentence.tokens[1].head)
+        self.assertEqual(sentence.tokens[0].feats, {})
+        self.assertEqual(sentence.tokens[0].misc, {})
+
     def test_peyma(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.txt"

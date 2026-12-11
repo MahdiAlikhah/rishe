@@ -404,6 +404,10 @@ impl Embeddings {
             ));
         }
 
+        if declared == 0 {
+            return Err("embedding file contains no vectors".to_string());
+        }
+
         let mut words: Vec<Box<str>> = Vec::new();
         words
             .try_reserve(declared)
@@ -419,6 +423,11 @@ impl Embeddings {
             let Some(word) = fields.next() else {
                 continue;
             };
+            if words.len() >= declared {
+                return Err(format!(
+                    "header declares {declared} vectors but the file has more"
+                ));
+            }
             let row_start = vectors.len();
             for field in fields {
                 let value = field.parse::<f32>().map_err(|_| {
@@ -513,6 +522,14 @@ impl Embeddings {
         // bytes, so this clamps to a value the file can actually justify.
         if count > MAX_LOAD_ELEMENTS {
             return Err("embedding file is too large for available memory".to_string());
+        }
+        let min_len = (HEADER_LEN as u64)
+            .saturating_add((vocab as u64).saturating_mul(2))
+            .saturating_add((count as u64).saturating_mul(width as u64));
+        if file_len < min_len {
+            return Err(format!(
+                "embedding file is {file_len} bytes but its header needs at least {min_len}"
+            ));
         }
         let budget = file_len.min(usize::MAX as u64) as usize;
 
@@ -659,24 +676,21 @@ impl Embeddings {
 
     /// Mean of the vectors of all in-vocabulary tokens. OOV tokens are skipped.
     pub fn sentence_vector(&self, text: &str) -> Vec<f32> {
-        let mut sum = vec![0.0f32; self.dim];
+        let mut sum = vec![0.0f64; self.dim];
         let mut count = 0usize;
         for token in Tokenizer::tokenize(text) {
             let Some(index) = self.index.get(token.text) else {
                 continue;
             };
-            for (slot, value) in sum.iter_mut().zip(self.row(index)) {
-                *slot += value;
+            for (slot, &value) in sum.iter_mut().zip(self.row(index)) {
+                *slot += value as f64;
             }
             count += 1;
         }
-        if count > 1 {
-            let divisor = count as f32;
-            for slot in &mut sum {
-                *slot /= divisor;
-            }
-        }
-        sum
+        let divisor = if count > 1 { count as f64 } else { 1.0 };
+        sum.into_iter()
+            .map(|slot| (slot / divisor) as f32)
+            .collect()
     }
 
     /// One mean vector per text, computed in parallel; input order is preserved.
@@ -700,51 +714,50 @@ impl Embeddings {
     /// OOV words are skipped on both sides. Returns `0` when either side has no
     /// in-vocabulary words, so an unscoreable pair never reads as a match.
     pub fn alignment_similarity(&self, first: &str, second: &str) -> f32 {
-        let first_words: Vec<&[f32]> = Tokenizer::tokenize(first)
+        let first_ids: Vec<u64> = Tokenizer::tokenize(first)
             .into_iter()
-            .filter_map(|token| self.index.get(token.text).map(|index| self.row(index)))
+            .filter_map(|token| self.index.get(token.text))
             .collect();
-        let second_words: Vec<&[f32]> = Tokenizer::tokenize(second)
+        let second_ids: Vec<u64> = Tokenizer::tokenize(second)
             .into_iter()
-            .filter_map(|token| self.index.get(token.text).map(|index| self.row(index)))
+            .filter_map(|token| self.index.get(token.text))
             .collect();
-        if first_words.is_empty() || second_words.is_empty() {
+        if first_ids.is_empty() || second_ids.is_empty() {
             return 0.0;
         }
 
-        let mut forward = 0.0_f64;
-        for row in &first_words {
-            forward += f64::from(self.best_match(row, &second_words));
-        }
-        let mut backward = 0.0_f64;
-        for row in &second_words {
-            backward += f64::from(self.best_match(row, &first_words));
-        }
-        // Average each direction separately, then the two directions. Dividing
-        // by the combined word count instead would weight the longer text more.
-        let forward_mean = forward / first_words.len() as f64;
-        let backward_mean = backward / second_words.len() as f64;
-        ((forward_mean + backward_mean) / 2.0) as f32
-    }
-
-    /// Highest cosine similarity between `row` and any of `candidates`.
-    fn best_match(&self, row: &[f32], candidates: &[&[f32]]) -> f32 {
-        let norm = vector_norm(row);
-        let mut best = f32::NEG_INFINITY;
-        for candidate in candidates {
-            let candidate_norm = vector_norm(candidate);
-            if norm == 0.0 || candidate_norm == 0.0 {
-                // A zero row has no direction; treating it as a match would make
-                // unrelated texts look similar, so it contributes nothing.
+        let mut forward_max = vec![f32::NEG_INFINITY; first_ids.len()];
+        let mut backward_max = vec![f32::NEG_INFINITY; second_ids.len()];
+        for (i, &a) in first_ids.iter().enumerate() {
+            if self.norms[a as usize] == 0.0 {
                 continue;
             }
-            best = best.max(cosine(norm, row, candidate_norm, candidate));
+            for (j, &b) in second_ids.iter().enumerate() {
+                if self.norms[b as usize] == 0.0 {
+                    continue;
+                }
+                let sim = self.score(a, b);
+                if sim > forward_max[i] {
+                    forward_max[i] = sim;
+                }
+                if sim > backward_max[j] {
+                    backward_max[j] = sim;
+                }
+            }
         }
-        if best == f32::NEG_INFINITY {
-            0.0
-        } else {
-            best
-        }
+        let mean = |vals: &[f32]| -> f64 {
+            vals.iter()
+                .map(|&v| {
+                    if v == f32::NEG_INFINITY {
+                        0.0
+                    } else {
+                        f64::from(v)
+                    }
+                })
+                .sum::<f64>()
+                / vals.len() as f64
+        };
+        ((mean(&forward_max) + mean(&backward_max)) / 2.0) as f32
     }
 
     /// Cosine similarity of the two mean vectors, or `0` when either is all zeros.
@@ -1483,5 +1496,44 @@ mod tests {
         let vector = embeddings.sentence_vector("این کتاب خوب است");
         assert_eq!(vector.len(), 300);
         assert!(vector.iter().any(|value| *value != 0.0));
+    }
+
+    #[test]
+    fn rejects_excess_text_rows_and_undersized_rvec_before_allocating() {
+        let dir = std::env::temp_dir().join(format!("rishe-embed-bounds-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let vec_path = dir.join("excess.vec");
+        std::fs::write(&vec_path, "1 2\na 1 0\nb 0 1\n").unwrap();
+        let err = Embeddings::load(&vec_path)
+            .err()
+            .expect("extra rows must fail");
+        assert!(err.contains("has more"), "{err}");
+
+        // Header claims 1_000_000 1-d f32 vectors (needs >= 6 MB), file is only 15 bytes.
+        let rvec_path = dir.join("tiny.rvec");
+        let mut header = Vec::from(&b"RVEC"[..]);
+        header.extend_from_slice(&VERSION.to_le_bytes());
+        header.push(DTYPE_F32);
+        header.extend_from_slice(&1_u32.to_le_bytes());
+        header.extend_from_slice(&1_000_000_u32.to_le_bytes());
+        std::fs::write(&rvec_path, &header).unwrap();
+        let err = Embeddings::load(&rvec_path)
+            .err()
+            .expect("undersized rvec must fail");
+        assert!(err.contains("needs at least"), "{err}");
+
+        // Valid large rows must not overflow f32 sums to Inf/NaN in sentence_vector.
+        let big_path = dir.join("big.vec");
+        std::fs::write(&big_path, "2 3\nw 2e38 0 0\nneg -2e38 0 0\n").unwrap();
+        let big = Embeddings::load(&big_path).expect("load big.vec");
+        let mean_same = big.sentence_vector("w w");
+        assert!(mean_same.iter().all(|v| v.is_finite()), "{mean_same:?}");
+        let mean_cancel = big.sentence_vector("w w neg neg");
+        assert_eq!(mean_cancel, [0.0, 0.0, 0.0]);
+        let sim = big.sentence_similarity("w w", "w w");
+        assert!(sim.is_finite() && (sim - 1.0).abs() < 1e-5, "{sim}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

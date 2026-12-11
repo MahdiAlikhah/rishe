@@ -99,7 +99,7 @@ class ConlluReader:
                         upos=None if upos == "_" else upos,
                         xpos=None if xpos == "_" else xpos,
                         feats=_pairs(feats),
-                        head=int(head) if head.lstrip("-").isdigit() else None,
+                        head=int(head) if head.isascii() and head.isdigit() else None,
                         deprel=None if deprel == "_" else deprel,
                         misc=_pairs(misc),
                     )
@@ -159,7 +159,7 @@ def _sentence(
 
 
 def _pairs(value: str) -> Dict[str, str]:
-    if value == "_":
+    if not value or value == "_":
         return {}
     pairs: Dict[str, str] = {}
     for item in value.split("|"):

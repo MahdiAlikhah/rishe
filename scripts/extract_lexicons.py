@@ -546,10 +546,6 @@ def regenerate(data_dir: Path, raw_dir: Path | None = None) -> dict[str, Path]:
     return {name: data_dir / name for name in FILES}
 
 
-FILES = ["nouns.tsv", "word_freq.tsv", "verbs.tsv",
-         "informal_words.tsv", "informal_verbs.tsv"]
-
-
 # Every lexicon is generated, then patched by `<name>.curated.tsv`, which holds the
 # rows that come from judgement rather than from Hazm. Without this split the
 # generator cannot reproduce `data/` at all: which of `زنها` and `آخوندها` counts
@@ -628,10 +624,9 @@ def check(data_dir: Path) -> int:
     for name in FILES:
         old = {l.split("\t", 1)[0]: l for l in (data_dir / name).read_text(encoding="utf-8").splitlines()}
         new = {l.split("\t", 1)[0]: l for l in (scratch / name).read_text(encoding="utf-8").splitlines()}
-        # A veto removes a row, so it is not staleness: the expected set is the
-        # generated rows minus the ones the patch deliberately drops.
-        vetoed = {key for key, line in read_patch(patch_path(data_dir, name)) if line is None}
-        missing = sorted(set(old) - set(new) - vetoed)
+        # `patch_rows` already applied vetoes to `new`, so any vetoed key still
+        # present in committed `old` must surface as stale here.
+        missing = sorted(set(old) - set(new))
         added = sorted(set(new) - set(old))
         differing = sorted(k for k in set(old) & set(new) if old[k] != new[k])
         if added or missing or differing:
@@ -643,20 +638,6 @@ def check(data_dir: Path) -> int:
         return 1
     print(f"data/: {len(FILES)} lexicons up to date")
     return 0
-
-
-def apply_patch_rows(data_dir: Path, name: str):
-    """The patch as `(key, row)` pairs, with `row is None` for a veto."""
-    patch = patch_path(data_dir, name)
-    if not patch.exists():
-        return []
-    out = []
-    for line in patch.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        parts = line.split("\t")
-        out.append((parts[0], None if len(parts) == 2 and parts[1] == "-" else line))
-    return out
 
 
 def patch_rows(data_dir: Path, name: str, patch_dir: Path | None = None) -> None:

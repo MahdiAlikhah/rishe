@@ -380,5 +380,19 @@ class ModelPackTest(unittest.TestCase):
         self.assertIn("NOUN", output)
 
 
+class SentenceEmbedderEdgeTest(unittest.TestCase):
+    def test_rejects_bare_str_and_accepts_generator(self):
+        from rishe import SentenceEmbedder
+
+        fixture = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "tiny-vector-pack"
+        embedder = SentenceEmbedder(fixture)
+        with self.assertRaises(TypeError):
+            embedder.embed_batch("ab")
+        with self.assertRaises(TypeError):
+            embedder.rank("a", "ab")
+        ranked = embedder.rank("a", (w for w in ["a", "b"]))
+        self.assertEqual(len(ranked), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,16 +41,8 @@ impl Inflector {
             return Some(format!("{noun}ی{}", suffixes[person]));
         }
 
-        if noun.ends_with('ه') {
-            if person < 3 {
-                let suffix = ["ام", "ات", "اش"][person];
-                return Some(format!("{noun}{ZWNJ}{suffix}"));
-            }
-            return Some(format!("{noun}{ZWNJ}{}", suffixes[person]));
-        }
-
-        if noun.ends_with('ی') {
-            // A `ی`-final word takes a ZWNJ before the suffix like `ه` does;
+        if noun.ends_with(['ه', 'ی']) {
+            // `ه`-final and `ی`-final words take a ZWNJ before the suffix;
             // without it `ایرانی` + `م` reads as "we are Iranian".
             let suffix = if person < 3 {
                 ["ام", "ات", "اش"][person]

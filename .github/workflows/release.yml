@@ -59,6 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --features python,models --all-targets -- -D warnings
       - run: cargo test --locked --features models
+      - run: cargo package --locked
 
   # MSRV gate: the default feature set and the `python` feature must build on
   # the highest `rust-version` declared by anything in that feature graph
@@ -135,7 +136,7 @@ jobs:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: python -m pip install maturin
+      - run: python -m pip install "maturin>=1.5,<2.0"
       - run: maturin build --release --locked --out dist
       - uses: actions/upload-artifact@v4
         with:
@@ -265,7 +266,7 @@ jobs:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: python -m pip install maturin
+      - run: python -m pip install "maturin>=1.5,<2.0"
       - run: maturin build --release --locked --out dist
       - run: python -m pip install --no-deps (Get-ChildItem dist/*.whl)
       - run: python -m unittest discover -s python/tests -v

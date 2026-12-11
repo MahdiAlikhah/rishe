@@ -31,8 +31,9 @@ class SentenceEmbedder:
     def __init__(self, path: PathLike) -> None:
         """Load the pack at ``path``.
 
-        Raises ``ValueError`` when the pack is missing, malformed, or is not a
-        sentence encoder (``task`` other than ``sentence``).
+        Raises ``FileNotFoundError`` when the pack is missing, and ``ValueError``
+        when it is malformed or not a sentence encoder (``task`` other than
+        ``sentence``).
         """
         self._pack = ModelPack(path)
         if self._pack.task != "sentence":
@@ -57,6 +58,8 @@ class SentenceEmbedder:
 
     def embed_batch(self, texts: Sequence[str]) -> List[List[float]]:
         """Return one vector per text, in input order."""
+        if isinstance(texts, str):
+            raise TypeError("embed_batch expects a sequence of strings, not a str")
         return self._pack.sentence_vectors(list(texts))
 
     def similarity(self, first: str, second: str) -> float:
@@ -72,15 +75,18 @@ class SentenceEmbedder:
         self, query: str, candidates: Sequence[str]
     ) -> List[Tuple[float, str]]:
         """Return ``(score, text)`` pairs sorted by similarity, best first."""
-        if not candidates:
+        if isinstance(candidates, str):
+            raise TypeError("rank expects a sequence of candidate strings, not a str")
+        items = list(candidates)
+        if not items:
             return []
         query_vector = self.embed(query)
         # One batched pass, not one ONNX call per candidate: 100 candidates took
         # 1,700 ms this way against 300 ms batched, and 1,000 took 17.3 s.
-        vectors = self.embed_batch(candidates)
+        vectors = self.embed_batch(items)
         scored = [
             (sum(a * b for a, b in zip(query_vector, vector)), text)
-            for vector, text in zip(vectors, candidates)
+            for vector, text in zip(vectors, items)
         ]
         scored.sort(key=lambda item: item[0], reverse=True)
         return scored

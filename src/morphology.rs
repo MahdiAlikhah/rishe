@@ -243,11 +243,11 @@ pub struct VerbRoots {
 /// `می‌روم` gives `("", "روم")` and `برمی‌گردم` gives `("بر", "گردم")`, which is
 /// the order `conjugation` emits. Returns `None` when the word has no `می`/`نمی`.
 fn split_imperfective(verb: &str) -> Option<(&str, &str)> {
-    // The marker is surrounded by a ZWNJ, so the split lands on a char boundary.
-    for marker in ["نمی", "می"] {
+    // The marker must carry a ZWNJ so nouns starting with `می` (`میدان`, `میسر`)
+    // are not misparsed as imperfective verbs.
+    for marker in ["نمی\u{200C}", "می\u{200C}"] {
         if let Some(at) = verb.find(marker) {
-            let after = &verb[at + marker.len()..];
-            let body = after.strip_prefix('\u{200C}').unwrap_or(after);
+            let body = &verb[at + marker.len()..];
             if !body.is_empty() {
                 return Some((&verb[..at], body));
             }
@@ -388,7 +388,7 @@ impl MorphologyEngine {
             let with_preverb = format!("{preverb}{body}");
             for candidate in [with_preverb.as_str(), body] {
                 if let Some(roots) = self.direct_roots(candidate) {
-                    if preverb.is_empty() || roots.preverb == preverb {
+                    if roots.past == candidate && (preverb.is_empty() || roots.preverb == preverb) {
                         return Some(roots);
                     }
                 }
@@ -425,6 +425,15 @@ impl MorphologyEngine {
             if let Some(body) = rest.strip_prefix('ن') {
                 if let Some(roots) = self.preverb_stem_roots(prefix, body) {
                     return Some(roots);
+                }
+                if let Some(glided) = body.strip_prefix('ی') {
+                    let restored = match glided.strip_prefix('ا') {
+                        Some(after_alef) => format!("آ{after_alef}"),
+                        None => format!("ا{glided}"),
+                    };
+                    if let Some(roots) = self.preverb_stem_roots(prefix, &restored) {
+                        return Some(roots);
+                    }
                 }
             }
             // The subjunctive of a preverb verb is the bare preverb plus a present
@@ -595,8 +604,10 @@ impl MorphologyEngine {
                 // `رفته‌ام` is perfect tense, not a noun `رفته` with a possessive
                 // clitic: the verb reading has to win or 1sg/2sg collapse to the
                 // participle while 3pl (`رفته‌اند`) still reduced to `رفت`.
-                if let Some(verb_lemma) = self.match_verb_lemma(token) {
-                    return Cow::Borrowed(verb_lemma);
+                if !(NON_PARTICIPLE_NOUNS.contains(&stem) && !PARTICIPLE_NOUNS.contains(&stem)) {
+                    if let Some(verb_lemma) = self.match_verb_lemma(token) {
+                        return Cow::Borrowed(verb_lemma);
+                    }
                 }
                 if let Some(packed) = self.noun_lexicon.get(stem) {
                     return Self::unpack_lemma(packed, stem);
@@ -639,6 +650,21 @@ impl MorphologyEngine {
             if let Some(verb_lemma) = self.match_verb_lemma(verb_body) {
                 return Cow::Borrowed(verb_lemma);
             }
+        }
+        if let Some((preverb, body)) = split_imperfective(token) {
+            if !preverb.is_empty() {
+                let with_preverb = format!("{preverb}{body}");
+                if let Some(roots) = self
+                    .direct_roots(&with_preverb)
+                    .filter(|r| r.preverb == preverb && r.past == with_preverb)
+                    .or_else(|| self.preverb_stem_roots(preverb, body))
+                {
+                    return Cow::Owned(roots.past.clone());
+                }
+            }
+        }
+        if let Some(roots) = self.negated_preverb_roots(token) {
+            return Cow::Owned(roots.past.clone());
         }
 
         // 5. Fallback: Strip attached suffixes ONLY when the surface word wasn't in noun_lexicon
@@ -685,7 +711,7 @@ impl MorphologyEngine {
         let glided = rest.strip_prefix('ی')?;
         let restored = match glided.strip_prefix('ا') {
             Some(after_alef) => format!("آ{after_alef}"),
-            None => glided.to_string(),
+            None => format!("ا{glided}"),
         };
         let lemma = self.match_verb_lemma(&restored)?;
         let roots = self.verb_roots.get(lemma)?;

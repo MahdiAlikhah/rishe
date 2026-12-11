@@ -1,6 +1,6 @@
 use crate::normalize_ops::{is_digit, is_persian_letter, is_punctuation, PERSIAN_DIGITS};
 use crate::stopwords;
-use crate::utilities::word_boundary;
+use crate::utilities::for_each_word_match;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use std::sync::OnceLock;
 
@@ -121,21 +121,21 @@ impl MaskOp {
 /// the placeholders do not work either (a masker could delete or write one), so
 /// no masker sees a placeholder at all.
 fn apply_in_segments(text: &str, op: MaskOp, mask: Option<&str>, protected: &[&str]) -> String {
-    let mut pieces = vec![text.to_string()];
+    // Scan left-to-right so separators stay in document order across placeholders.
+    let mut pieces = Vec::new();
     let mut separators = Vec::new();
-    for placeholder in protected {
-        let mut next = Vec::new();
-        for piece in std::mem::take(&mut pieces) {
-            let mut rest = piece.as_str();
-            while let Some(index) = rest.find(placeholder) {
-                next.push(rest[..index].to_string());
-                separators.push(*placeholder);
-                rest = &rest[index + placeholder.len()..];
-            }
-            next.push(rest.to_string());
-        }
-        pieces = next;
+    let mut rest = text;
+    while let Some((index, placeholder)) = protected
+        .iter()
+        .filter(|p| !p.is_empty())
+        .filter_map(|&p| rest.find(p).map(|i| (i, p)))
+        .min_by(|(i1, p1), (i2, p2)| i1.cmp(i2).then_with(|| p2.len().cmp(&p1.len())))
+    {
+        pieces.push(rest[..index].to_string());
+        separators.push(placeholder);
+        rest = &rest[index + placeholder.len()..];
     }
+    pieces.push(rest.to_string());
 
     let last = pieces.len().saturating_sub(1);
     for (index, piece) in pieces.iter_mut().enumerate() {
@@ -733,14 +733,11 @@ fn replace_words(text: &str, matcher: &AhoCorasick, mask: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
 
-    for found in matcher.find_iter(text) {
-        if !word_boundary(text, found.start(), found.end()) {
-            continue;
-        }
-        out.push_str(&text[last..found.start()]);
+    for_each_word_match(text, matcher, |start, end, _| {
+        out.push_str(&text[last..start]);
         out.push_str(mask);
-        last = found.end();
-    }
+        last = end;
+    });
     out.push_str(&text[last..]);
     finish(text, out)
 }
@@ -1365,5 +1362,20 @@ mod tests {
         }
         // A lone digit next to a mark that is not a keycap is not an emoji.
         assert_eq!(emoji_end(&['1', '\u{FE0F}'], 0), None);
+    }
+
+    #[test]
+    fn apply_chain_preserves_placeholder_order() {
+        let ops = [MaskOp::Url, MaskOp::Email, MaskOp::Html];
+        assert_eq!(
+            apply_chain("ایمیل info@a.co و سایت https://b.com", &ops, None),
+            "ایمیل <EMAIL> و سایت <URL>"
+        );
+        assert_eq!(
+            apply_chain("https://a.com info@b.co https://c.com", &ops, None),
+            "<URL> <EMAIL> <URL>"
+        );
+        // A rejected multi-word match starting inside `سوزن` must not skip `جنده`.
+        assert_eq!(mask_offensive("سوزن جنده", "***"), "سوزن ***");
     }
 }

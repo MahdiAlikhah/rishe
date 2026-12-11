@@ -71,6 +71,10 @@ fn separate_emoji(text: &str) -> String {
 
     while i < chars.len() {
         if let Some(end) = emoji_end(&chars, i) {
+            // Keycaps start with an ASCII digit (`1️⃣`), so separate from a preceding word char.
+            if i > 0 && is_word_char(chars[i]) && is_word_char(chars[i - 1]) {
+                out.push(' ');
+            }
             out.extend(&chars[i..end]);
             out.push(' ');
             i = end;
@@ -264,9 +268,13 @@ pub(crate) fn replace_numbers(text: &str) -> String {
                         .count();
                     out.push_str(&format!(" NUM{digits} "));
                 }
-                i = end;
-                continue;
+            } else {
+                // Skip the whole rejected run so letter-attached digits stay O(n)
+                // and version strings like `v1.0.4` are not half-replaced.
+                out.extend(&chars[start..end]);
             }
+            i = end;
+            continue;
         }
         out.push(chars[i]);
         i += 1;
@@ -410,6 +418,9 @@ fn is_participle(token: &str, morph: &MorphologyEngine) -> bool {
             }
         }
     }
+    if !token.ends_with('ه') {
+        return false;
+    }
     let lemma = morph.lemmatize(token);
     lemma.as_ref() != token && morph.present_stem(lemma.as_ref()).is_some()
 }
@@ -470,6 +481,10 @@ mod tests {
         assert_eq!(tok("او خواهد ."), ["او", "خواهد", "."]);
         assert_eq!(tok("خواهم که بروم"), ["خواهم", "که", "بروم"]);
         assert_eq!(tok("خواهد شد"), ["خواهد_شد"]);
+        // Finite verbs that are not participles must not join across clauses.
+        assert_eq!(tok("اگر خواهد برود"), ["اگر", "خواهد", "برود"]);
+        assert_eq!(tok("گفتم باشد"), ["گفتم", "باشد"]);
+        assert_eq!(tok("می\u{200C}روم است"), ["می\u{200C}روم", "است"]);
     }
 
     #[test]
@@ -490,6 +505,27 @@ mod tests {
             separate_emoji("x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}y"),
             "x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} y"
         );
+        // End-to-end: ZWJ family, flag, and keycap stay intact as single tokens.
+        let tok_emoji = |s: &str| {
+            let pre = separate_emoji(s);
+            crate::tokenizer::Tokenizer::tokenize(&pre)
+                .into_iter()
+                .map(|t| t.text.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tok_emoji("x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}y"),
+            [
+                "x",
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+                "y"
+            ]
+        );
+        assert_eq!(tok_emoji("flag 🇮🇷"), ["flag", "🇮🇷"]);
+        assert_eq!(
+            tok_emoji("a1\u{FE0F}\u{20E3}b"),
+            ["a", "1\u{FE0F}\u{20E3}", "b"]
+        );
         assert_eq!(replace_emails("info@a.co"), " EMAIL ");
         assert_eq!(replace_links("به https://a.b برو"), "به  LINK  برو");
         // The same span rule the `url` masker uses.
@@ -509,6 +545,10 @@ mod tests {
         assert_eq!(replace_numbers("1,000"), " NUM4 ");
         assert_eq!(replace_numbers("۳٫۱۴"), " NUMF ");
         assert_eq!(replace_numbers("1,234.5"), " NUMF ");
+        assert_eq!(replace_numbers("v1.0.4"), "v1.0.4");
+        assert_eq!(replace_numbers("item1,234"), "item1,234");
+        let long_id = format!("a{}", "1".repeat(50_000));
+        assert_eq!(replace_numbers(&long_id), long_id);
     }
 
     #[test]

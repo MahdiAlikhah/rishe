@@ -105,8 +105,10 @@ const MANIFEST_SCHEMA: u64 = 1;
 /// ```
 pub fn run(args: &[String]) -> Result<(), String> {
     match run_classified(args) {
-        // `hub verify` reports its failure on stdout; the message is empty.
-        Err(HubError::Runtime(message)) if message.is_empty() => Ok(()),
+        // `hub verify` reports `invalid` on stdout; still return `Err` to Rust callers.
+        Err(HubError::Runtime(message)) if message.is_empty() => {
+            Err("verification failed".to_string())
+        }
         result => result.map_err(|error| error.to_string()),
     }
 }
@@ -551,6 +553,14 @@ fn remove(name: &str) -> Result<(), String> {
 /// Delete a model or pack with its partial and lock files; whether anything went.
 pub(crate) fn remove_cached(name: &str) -> Result<bool, String> {
     let path = owned_path(name)?;
+    for lock in collect_locks(&path, name) {
+        if lock.is_file() && lock_is_live(&lock) {
+            return Err(format!(
+                "a download of {name} is running; retry, or wait {} minutes for it to count as dead",
+                LIVE_LOCK.as_secs() / 60
+            ));
+        }
+    }
     let mut removed = false;
     if path.is_dir() {
         fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
@@ -571,13 +581,15 @@ pub(crate) fn remove_cached(name: &str) -> Result<bool, String> {
     if lock.is_file() {
         targets.push(lock);
     }
-    // An interrupted manifest fetch leaves a part file in the cache root that no
-    // model or pack owns, so a pack removal also clears the manifest it reads.
+    // Clear an abandoned manifest download, but spare it if another pack pull is active.
     if let Some(pack) = known_pack(name) {
         let manifest = pack_manifest_path(&pack)?;
-        for stale in [part_path(&manifest), lock_path(&manifest)] {
-            if stale.is_file() {
-                targets.push(stale);
+        let manifest_lock = lock_path(&manifest);
+        if !(manifest_lock.is_file() && lock_is_live(&manifest_lock)) {
+            for stale in [part_path(&manifest), manifest_lock] {
+                if stale.is_file() {
+                    targets.push(stale);
+                }
             }
         }
     }
@@ -643,6 +655,14 @@ fn unlock(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn lock_is_live(lock: &Path) -> bool {
+    fs::metadata(lock)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age < LIVE_LOCK)
+}
+
 /// Remove the dead locks of `name`; whether there was one.
 pub(crate) fn clear_locks(name: &str) -> Result<bool, String> {
     let path = owned_path(name)?;
@@ -657,11 +677,7 @@ pub(crate) fn clear_locks(name: &str) -> Result<bool, String> {
         if !lock.is_file() {
             continue;
         }
-        let age = fs::metadata(&lock)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok());
-        if age.is_some_and(|age| age < LIVE_LOCK) {
+        if lock_is_live(&lock) {
             return Err(format!(
                 "a download of {name} is running; retry, or wait {} minutes for it to count as dead",
                 LIVE_LOCK.as_secs() / 60
@@ -742,23 +758,28 @@ fn pack_manifest_path(pack: &KnownPack<'_>) -> Result<PathBuf, String> {
     };
     Ok(cache_dir()?.join(name))
 }
+/// Verify a cached model or pack without printing to stdout.
+pub(crate) fn verify_cached(name: &str) -> Result<bool, String> {
+    if let Some((_, _, sha, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
+        let path = cache_dir()?.join(filename);
+        Ok(path.is_file() && sha256_file(&path)? == *sha)
+    } else if let Some(pack) = known_pack(name) {
+        verify_pack(&pack)
+    } else {
+        Err(format!(
+            "unknown model or pack {name:?}; known packs: {}",
+            pack_name_list()
+        ))
+    }
+}
+
 /// Verify a cached model or pack, printing `verified` or `invalid`.
 ///
 /// Returns whether the cached files matched. The caller turns `false` into a
 /// runtime exit status: a known name whose files are missing or corrupt is a
 /// failed operation, not a malformed invocation.
 fn verify(name: &str) -> Result<bool, String> {
-    let valid = if let Some((_, _, sha, filename, _)) = MODELS.iter().find(|item| item.0 == name) {
-        let path = cache_dir()?.join(filename);
-        path.is_file() && sha256_file(&path)? == *sha
-    } else if let Some(pack) = known_pack(name) {
-        verify_pack(&pack)?
-    } else {
-        return Err(format!(
-            "unknown model or pack {name:?}; known packs: {}",
-            pack_name_list()
-        ));
-    };
+    let valid = verify_cached(name)?;
     println!("{}", if valid { "verified" } else { "invalid" });
     Ok(valid)
 }
@@ -1060,6 +1081,14 @@ impl Drop for DownloadLock {
 /// A second pull fails with a clear message instead of corrupting the first. A
 /// lock older than [`STALE_LOCK`] is taken over, so a crash does not block the
 /// download forever.
+fn lock_is_stale(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age > STALE_LOCK)
+}
+
 fn acquire_download_lock(target: &Path) -> Result<DownloadLock, String> {
     let path = lock_path(target);
     let token = format!(
@@ -1070,42 +1099,68 @@ fn acquire_download_lock(target: &Path) -> Result<DownloadLock, String> {
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0)
     );
-    for _ in 0..2 {
-        match fs::OpenOptions::new()
+    let write_lock = |mut file: File| -> Result<DownloadLock, String> {
+        // If writing the token fails, drop the lock immediately so an empty lock
+        // file is never stranded for `STALE_LOCK`.
+        if let Err(error) = file.write_all(token.as_bytes()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(format!("cannot write {}: {error}", path.display()));
+        }
+        Ok(DownloadLock {
+            path: path.clone(),
+            token: token.clone(),
+        })
+    };
+
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(file) => return write_lock(file),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("cannot create {}: {error}", path.display())),
+    }
+
+    // Serialize stale-lock reclamation through a sidecar `.reclaim` guard so two
+    // racers cannot remove each other's fresh replacement lock.
+    if lock_is_stale(&path) {
+        let mut reclaim_os = path.as_os_str().to_os_string();
+        reclaim_os.push(".reclaim");
+        let reclaim = PathBuf::from(reclaim_os);
+        if lock_is_stale(&reclaim) {
+            let _ = fs::remove_file(&reclaim);
+        }
+        if fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&path)
+            .open(&reclaim)
+            .is_ok()
         {
-            Ok(mut file) => {
-                // The token lets `drop` tell its own lock from one it lost.
-                let _ = file.write_all(token.as_bytes());
-                return Ok(DownloadLock { path, token });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                // `force` is not a bypass: it means "re-download", not "ignore the
-                // other process". Clearing the lock here would let two downloads
-                // append to one `.part` file, which is the corruption the lock
-                // exists to prevent.
-                let stale = fs::metadata(&path)
-                    .and_then(|metadata| metadata.modified())
-                    .ok()
-                    .and_then(|time| time.elapsed().ok())
-                    .is_some_and(|age| age > STALE_LOCK);
-                if stale {
-                    let _ = fs::remove_file(&path);
-                    continue;
-                }
-                return Err(format!(
+            let outcome = if lock_is_stale(&path) {
+                let _ = fs::remove_file(&path);
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|error| format!("cannot lock {}: {error}", target.display()))
+                    .and_then(write_lock)
+            } else {
+                Err(format!(
                     "another rishe process is downloading {}; retry when it finishes",
                     target.display()
-                ));
-            }
-            Err(error) => {
-                return Err(format!("cannot create {}: {error}", path.display()));
-            }
+                ))
+            };
+            let _ = fs::remove_file(&reclaim);
+            return outcome;
         }
     }
-    Err(format!("cannot lock {}", target.display()))
+
+    Err(format!(
+        "another rishe process is downloading {}; retry when it finishes",
+        target.display()
+    ))
 }
 
 /// Why one download attempt did not finish.
@@ -1153,7 +1208,7 @@ fn download_locked(
     // followed in cleartext and carries the `Range` header with it. Only pinned as
     // https, because `pull <url> --sha256` explicitly accepts an `http://` target
     // and `https_only` would refuse it outright.
-    if url.starts_with("https://") {
+    if is_https_url(url) {
         builder = builder.https_only(true);
     }
     let agent = builder.build();
@@ -1203,10 +1258,7 @@ fn download_locked(
             };
             let resumed = offset > 0 && response.status() == 206;
             let start = if resumed { offset } else { 0 };
-            let expected = response
-                .header("Content-Length")
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(|length| length + start);
+            let expected = declared_total(response.header("Content-Length"), start);
             if expected.is_some_and(|total| total > limit) {
                 return Err(Attempt::Fatal(format!(
                     "{url} declares more than the {limit} bytes allowed for it"
@@ -1285,6 +1337,17 @@ fn download_locked(
 }
 
 /// Copy a response body into `file`, printing progress on a terminal.
+fn is_https_url(url: &str) -> bool {
+    url.get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+fn declared_total(content_length: Option<&str>, start: u64) -> Option<u64> {
+    content_length
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|length| length.saturating_add(start))
+}
+
 fn copy_with_progress(
     reader: &mut impl Read,
     file: &mut File,
@@ -1296,6 +1359,7 @@ fn copy_with_progress(
     let terminal = std::io::stderr().is_terminal();
     let mut report = (written / (64 << 20) + 1) * (64 << 20);
     let mut printed = false;
+    let mut last_touch = Instant::now();
     let mut buffer = vec![0_u8; 1 << 20];
     loop {
         let read = reader
@@ -1306,8 +1370,12 @@ fn copy_with_progress(
         }
         file.write_all(&buffer[..read])
             .map_err(|error| error.to_string())?;
-        // Keep the lock fresh: `acquire_download_lock` only trusts the mtime.
-        lock.touch();
+        // Keep the lock fresh without opening and rewriting mtime on every read:
+        // stale takeover waits an hour, so refreshing every 30 s is plenty.
+        if last_touch.elapsed() >= Duration::from_secs(30) {
+            lock.touch();
+            last_touch = Instant::now();
+        }
         written += read as u64;
         // A body past its declared length, or past the cap when it declares
         // none, is not the file asked for, so stop before it fills the disk.
@@ -1467,7 +1535,7 @@ pub(crate) mod py {
 
     #[pyfunction]
     pub(crate) fn _hub_verify(py: Python<'_>, name: String) -> PyResult<bool> {
-        py.allow_threads(|| verify(&name)).map_err(failed)
+        py.allow_threads(|| verify_cached(&name)).map_err(failed)
     }
 
     /// Run the `rishe` command line and return its exit status.
@@ -2264,5 +2332,93 @@ mod tests {
         assert!(parse_manifest(r#"{"schema":1}"#).is_ok());
         assert!(parse_manifest(r#"{"schema":2}"#).is_err());
         assert!(parse_manifest("not json").is_err());
+    }
+
+    #[test]
+    fn https_check_is_case_insensitive_and_resume_length_saturates() {
+        assert!(is_https_url("https://example.com/a"));
+        assert!(is_https_url("HTTPS://example.com/a"));
+        assert!(is_https_url("HtTpS://example.com/a"));
+        assert!(!is_https_url("http://example.com/a"));
+        assert!(!is_https_url("https"));
+        assert_eq!(declared_total(Some("100"), 50), Some(150));
+        assert_eq!(
+            declared_total(Some(&u64::MAX.to_string()), 100),
+            Some(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn concurrent_stale_lock_takeover_grants_only_one_owner() {
+        let root = scratch("hub-stale-race");
+        let target = root.join("model.bin");
+        let lock = lock_path(&target);
+        let file = File::create(&lock).expect("create stale lock");
+        let old = SystemTime::now() - STALE_LOCK - Duration::from_secs(60);
+        file.set_modified(old).expect("backdate lock");
+        drop(file);
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let b = barrier.clone();
+            let t = target.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                acquire_download_lock(&t)
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let winners: Vec<_> = results.into_iter().filter_map(Result::ok).collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one racer may claim the stale lock"
+        );
+        assert!(
+            lock.is_file(),
+            "winner's fresh lock must still exist on disk"
+        );
+        drop(winners);
+        assert!(!lock.exists(), "dropping the sole owner releases the lock");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn remove_cached_refuses_live_lock_and_spares_live_manifest_lock() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = scratch("hub-remove-live");
+        let models = root.join("models");
+        std::fs::create_dir_all(&models).expect("models dir");
+        let prev = std::env::var_os("RISHE_HOME");
+        std::env::set_var("RISHE_HOME", &root);
+
+        let pack_dir = models.join("pos-compact");
+        std::fs::create_dir_all(&pack_dir).expect("pack dir");
+        let pack_lock = pack_dir.join("model.onnx.lock");
+        std::fs::write(&pack_lock, b"1 1").expect("pack lock");
+        let err = remove_cached("pos-compact").expect_err("live pack lock must block remove");
+        assert!(err.contains("is running"), "{err}");
+        assert!(pack_dir.is_dir());
+
+        // Clear the pack lock; now removing pos-compact must spare a live shared manifest lock.
+        std::fs::remove_file(&pack_lock).expect("drop pack lock");
+        let manifest_lock = models.join("rishe-models-manifest.json.lock");
+        std::fs::write(&manifest_lock, b"2 2").expect("manifest lock");
+        assert!(remove_cached("pos-compact").expect("remove pos-compact"));
+        assert!(!pack_dir.exists());
+        assert!(
+            manifest_lock.is_file(),
+            "live shared manifest lock must not be deleted by removing another pack"
+        );
+        // `hub::run` must return Err (not Ok) when `verify` fails on a missing pack.
+        assert!(run(&["verify".into(), "pos-compact".into()]).is_err());
+
+        match prev {
+            Some(v) => std::env::set_var("RISHE_HOME", v),
+            None => std::env::remove_var("RISHE_HOME"),
+        }
+        std::fs::remove_dir_all(&root).ok();
     }
 }

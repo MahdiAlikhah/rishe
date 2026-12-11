@@ -264,7 +264,10 @@ fn parse_named(text: &str) -> Option<Jalali> {
 }
 
 fn month_from_name(name: &str) -> Option<u8> {
-    let name = name.strip_suffix("ماه").unwrap_or(name);
+    let name = name
+        .strip_suffix("ماه")
+        .unwrap_or(name)
+        .trim_end_matches('\u{200C}');
     let name = if name == "امرداد" {
         "مرداد"
     } else {

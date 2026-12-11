@@ -11,7 +11,7 @@ impl Stemmer {
         // A word that lemmatizes to a known verb is a verb form, not a noun plus a
         // suffix: `کردیم` is `کردن` in the 1pl, not the noun `کردی` plus `م`.
         let lemma = morph.lemmatize(word);
-        if morph.present_stem(&lemma).is_some() {
+        if morph.is_past_stem(&lemma) {
             return lemma;
         }
 

@@ -260,14 +260,11 @@ pub fn persianize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
 
-    for found in loanword_matcher().find_iter(text) {
-        if !word_boundary(text, found.start(), found.end()) {
-            continue;
-        }
-        out.push_str(&text[last..found.start()]);
-        out.push_str(LOANWORDS[found.pattern().as_usize()].1[0]);
-        last = found.end();
-    }
+    for_each_word_match(text, loanword_matcher(), |start, end, pat| {
+        out.push_str(&text[last..start]);
+        out.push_str(LOANWORDS[pat].1[0]);
+        last = end;
+    });
     out.push_str(&text[last..]);
     out
 }
@@ -278,23 +275,45 @@ pub fn persianize_suggest(text: &str) -> Vec<LoanwordMatch> {
     // Matches come left to right, so count characters once instead of per match.
     let mut last_byte = 0;
     let mut last_char = 0;
-    for found in loanword_matcher().find_iter(text) {
-        let start = last_char + text[last_byte..found.start()].chars().count();
-        let end = start + text[found.start()..found.end()].chars().count();
-        last_byte = found.end();
+    for_each_word_match(text, loanword_matcher(), |m_start, m_end, pat| {
+        let start = last_char + text[last_byte..m_start].chars().count();
+        let end = start + text[m_start..m_end].chars().count();
+        last_byte = m_end;
         last_char = end;
-        if !word_boundary(text, found.start(), found.end()) {
-            continue;
-        }
-        let (word, alternatives) = LOANWORDS[found.pattern().as_usize()];
+        let (word, alternatives) = LOANWORDS[pat];
         matches.push(LoanwordMatch {
             word: word.to_string(),
             alternatives: alternatives.iter().map(|alt| (*alt).to_string()).collect(),
             start,
             end,
         });
-    }
+    });
     matches
+}
+
+/// Visit non-overlapping whole-word matches from `matcher`, retrying one char
+/// past a rejected match so a partial multi-word hit cannot skip a later word.
+pub(crate) fn for_each_word_match(
+    text: &str,
+    matcher: &AhoCorasick,
+    mut visit: impl FnMut(usize, usize, usize),
+) {
+    let mut pos = 0;
+    while pos < text.len() {
+        let Some(found) = matcher.find(aho_corasick::Input::new(text).range(pos..)) else {
+            break;
+        };
+        if word_boundary(text, found.start(), found.end()) {
+            visit(found.start(), found.end(), found.pattern().as_usize());
+            pos = found.end();
+        } else {
+            pos = found.start()
+                + text[found.start()..]
+                    .chars()
+                    .next()
+                    .map_or(1, char::len_utf8);
+        }
+    }
 }
 
 /// Whether `text[start..end]` is a standalone word: neither neighbour continues it.
@@ -381,6 +400,13 @@ mod tests {
         let spans: Vec<(usize, usize)> = spaced.iter().map(|m| (m.start, m.end)).collect();
         assert_eq!(spans, [(1, 5), (9, 17)]);
         assert_eq!(spaced[1].word, "کامپیوتر");
+
+        // A rejected partial multi-word match (`وب سایت` inside `خوب سایت`) must not skip `سایت`.
+        assert_eq!(persianize("خوب سایت"), "خوب تارنما");
+        let after_partial = persianize_suggest("خوب سایت");
+        assert_eq!(after_partial.len(), 1);
+        assert_eq!(after_partial[0].word, "سایت");
+        assert_eq!((after_partial[0].start, after_partial[0].end), (4, 8));
     }
     #[test]
     fn a_word_ends_at_an_arabic_coded_persian_letter() {

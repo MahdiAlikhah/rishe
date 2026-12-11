@@ -1,4 +1,4 @@
-use crate::colloquial::{is_clitic_key, CLITIC_LOOKALIKES, FUSED_PREP_CLITICS};
+use crate::colloquial::{is_clitic_key, FUSED_PREP_CLITICS};
 use crate::morphology::{
     MorphologyEngine, ATTACHED_NOUN_SUFFIXES, SHARED_VERBAL_PREFIXES, ZWNJ_NOUN_SUFFIXES,
 };
@@ -27,7 +27,7 @@ impl TokenSplitter {
         // The fused-clitic table goes first: `بهش` is a lexicon entry, but the
         // documented split is `به` + `او`, and that reading is what the table is for.
         for &(colloq, (first, second)) in FUSED_PREP_CLITICS {
-            if token == colloq && !CLITIC_LOOKALIKES.contains(&token) {
+            if token == colloq {
                 return vec![first.to_string(), second.to_string()];
             }
         }

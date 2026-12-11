@@ -116,21 +116,25 @@ pub fn textrank(text: &str, top_n: usize, max_length: usize, window: usize) -> V
     // Phrases come from the sentence as written: `stopwords::is_stopword` words
     // are boundaries, not deletions, so two words either side of one never join.
     for sentence in SentenceSplitter::split(text) {
-        let words: Vec<String> = Tokenizer::tokenize(sentence)
+        let tokens: Vec<Option<&str>> = Tokenizer::tokenize(sentence)
             .into_iter()
-            .filter(|token| token.kind == TokenKind::Word)
-            .map(|token| token.text.to_string())
+            .map(|token| {
+                (token.kind == TokenKind::Word && is_keyword_word(token.text)).then_some(token.text)
+            })
             .collect();
         let mut i = 0;
-        while i < words.len() {
-            if !is_keyword_word(&words[i]) {
+        while i < tokens.len() {
+            let Some(first) = tokens[i] else {
                 i += 1;
                 continue;
-            }
-            let mut phrase = vec![words[i].as_str()];
+            };
+            let mut phrase = vec![first];
             let mut j = i + 1;
-            while j < words.len() && phrase.len() < max_length && is_keyword_word(&words[j]) {
-                phrase.push(words[j].as_str());
+            while j < tokens.len() && phrase.len() < max_length {
+                let Some(next) = tokens[j] else {
+                    break;
+                };
+                phrase.push(next);
                 j += 1;
             }
             let candidate = phrase.join(" ");
@@ -344,5 +348,15 @@ mod tests {
             textrank(&text, 5, 3, crate::MAX_NGRAM),
             "window must clamp to MAX_NGRAM"
         );
+    }
+
+    #[test]
+    fn textrank_breaks_phrases_on_punctuation() {
+        let phrases = textrank("ایران، تهران، شیراز", 5, 3, 2);
+        assert!(
+            phrases.iter().all(|p| !p.contains(' ')),
+            "commas must break phrases: {phrases:?}"
+        );
+        assert!(phrases.iter().any(|p| p == "ایران"), "{phrases:?}");
     }
 }

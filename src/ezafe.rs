@@ -58,6 +58,7 @@ impl RuleBasedEzafe {
             if NON_EZAFE_HEADS.contains(&curr)
                 || NON_EZAFE_HEADS.contains(&next)
                 || PRONOUNS.contains(&curr)
+                || curr == "یک"
             {
                 continue;
             }
@@ -69,7 +70,7 @@ impl RuleBasedEzafe {
             }
             // A bare past verb closes the phrase: `او کتاب خواند` is a noun and
             // its verb, not a noun with an ezafe before the verb.
-            if morph.present_stem(&morph.lemmatize(next)).is_some() {
+            if morph.is_past_stem(&morph.lemmatize(next)) {
                 continue;
             }
             if !morph.is_known_noun(curr)
@@ -84,14 +85,16 @@ impl RuleBasedEzafe {
                 ezafe[i] = true;
                 continue;
             }
-            if next.chars().next().is_some_and(|c| c.is_numeric()) && NUMERAL_HEADS.contains(&curr)
-            {
-                ezafe[i] = true;
+            if next.chars().next().is_some_and(|c| c.is_numeric()) {
+                ezafe[i] = NUMERAL_HEADS.contains(&curr);
                 continue;
             }
+            // Suppress ezafe before compound-verb preverb + light verb (`علی کار می‌کند`).
             if i + 2 < n
-                && (tokens[i + 2].starts_with("می\u{200C}")
-                    || matches!(tokens[i + 2].as_str(), "کرد" | "شد"))
+                && matches!(
+                    tokens[i + 2].as_str(),
+                    "کرد" | "شد" | "می\u{200C}کند" | "می\u{200C}شود"
+                )
             {
                 continue;
             }
@@ -129,6 +132,16 @@ mod tests {
     fn noun_adjective_keeps_its_ezafe() {
         assert_eq!(predict("کتاب خوب من"), [true, true, false]);
         assert_eq!(predict("روی میز"), [true, false]);
+        assert_eq!(predict("یک کتاب خوب خواندم"), [false, true, false, false]);
+        assert_eq!(
+            predict("یک کتاب خوب می\u{200C}خواند"),
+            [false, true, false, false]
+        );
+        assert_eq!(predict("کتاب یک نویسنده"), [true, false, false]);
+        assert_eq!(predict("علی کار می\u{200C}کند"), [false, false, false]);
+        assert_eq!(predict("علی ۵ کتاب خرید"), [false, false, false, false]);
+        assert_eq!(predict("سال ۱۴۰۴"), [true, false]);
+        assert_eq!(predict("او مطلب پنداشت"), [false, false, false]);
     }
 
     #[test]

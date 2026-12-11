@@ -219,6 +219,24 @@ fn run(args: Vec<String>) -> Result<(), CliError> {
         return pack_score(&options);
     }
 
+    if matches!(command.as_str(), "pos" | "ner" | "ezafe" | "depparse") {
+        // Validate feature/--pack before reading stdin so `rishe pos` in a
+        // terminal does not hang waiting for EOF.
+        if !cfg!(feature = "models") || options.pack.is_none() {
+            return pack_tag(&command, options.pack.as_deref(), "", options.json);
+        }
+        let text = read_text(&options.text)?;
+        return pack_tag(&command, options.pack.as_deref(), &text, options.json);
+    }
+    if !matches!(
+        command.as_str(),
+        "normalize" | "tokenize" | "lemmatize" | "mask" | "date"
+    ) {
+        return Err(CliError::Usage(format!(
+            "unknown command: {command}\n\n{USAGE}"
+        )));
+    }
+
     let text = read_text(&options.text)?;
     let pipe = Pipeline::create(true, true, true);
     match command.as_str() {
@@ -239,14 +257,7 @@ fn run(args: Vec<String>) -> Result<(), CliError> {
             emit(&masked, options.json);
         }
         "date" => emit_date(&text, options.json)?,
-        "pos" | "ner" | "ezafe" | "depparse" => {
-            pack_tag(&command, options.pack.as_deref(), &text, options.json)?
-        }
-        other => {
-            return Err(CliError::Usage(format!(
-                "unknown command: {other}\n\n{USAGE}"
-            )))
-        }
+        _ => unreachable!(),
     }
     Ok(())
 }
@@ -281,8 +292,7 @@ fn embedding_command(command: &str, options: &Options) -> Result<(), CliError> {
             let text = read_text(&options.text)?;
             let vector = embeddings.sentence_vector(&text);
             if options.json {
-                let values: Vec<String> = vector.iter().map(|value| value.to_string()).collect();
-                println!("[{}]", values.join(","));
+                println!("{}", json!(vector));
             } else {
                 let values: Vec<String> =
                     vector.iter().map(|value| format!("{value:.6}")).collect();

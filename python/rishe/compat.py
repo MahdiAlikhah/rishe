@@ -62,11 +62,7 @@ class Normalizer:
                 "correct_spacing also separates 'می' from the verb; pass "
                 "correct_spacing=False or use rishe.normalize(text, stages=[...])"
             )
-        self._pipe = Pipeline(
-            unify_digits=persian_numbers,
-            strip_diacritics=remove_diacritics,
-            fix_zwnj=seperate_mi,
-        )
+        self._pipe = _pipe()
 
     def normalize(self, text: str) -> str:
         # Build the stage list from the flags first. Running the default pipeline
@@ -122,9 +118,10 @@ class Normalizer:
             return text
         kept = text.translate({ord(ch): None for ch in drop})
         # Removing a symbol leaves a hole, and `کتاب © ۲۰۰۰` became `کتاب  ۲۰۰۰`.
-        # Collapse the spaces that removal made; newlines are the caller's layout.
-        while "  " in kept:
-            kept = kept.replace("  ", " ")
+        # Collapse the spaces only when spacing normalization is enabled.
+        if self._correct_spacing:
+            while "  " in kept:
+                kept = kept.replace("  ", " ")
         return kept
 
     def decrease_repeated_chars(self, text: str) -> str:

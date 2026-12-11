@@ -117,7 +117,12 @@ fn curated_patches_describe_real_rows() {
             // A veto names a row the patch removes, so it need not be present;
             // anything else restores a row and must match one.
             let is_veto = line.ends_with("\t-");
-            if !is_veto {
+            if is_veto {
+                assert!(
+                    !lexicon.contains(key),
+                    "{patch}: vetoed key {key} is still present in {name}"
+                );
+            } else {
                 assert!(
                     lexicon.contains(key),
                     "{patch}: {key} is not a row of {name}"

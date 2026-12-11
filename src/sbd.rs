@@ -127,7 +127,7 @@ impl SentenceSplitter {
         }
         let count = last_word.chars().count();
         (count == 1 && last_word.chars().next().unwrap().is_alphabetic())
-            || (last_word.contains('.') && count <= 5)
+            || (last_word.contains('.') && count <= 5 && !last_word.chars().any(char::is_numeric))
     }
 }
 
@@ -142,6 +142,14 @@ mod tests {
             ["یک.", "دو!", "سه؟"]
         );
         assert_eq!(SentenceSplitter::split("سلام۔ بعد"), ["سلام۔", "بعد"]);
+        assert_eq!(
+            SentenceSplitter::split("عدد ۳.۱۴. بعدی آمد."),
+            ["عدد ۳.۱۴.", "بعدی آمد."]
+        );
+        assert_eq!(
+            SentenceSplitter::split("نسخه 2.0. توضیحات جدید."),
+            ["نسخه 2.0.", "توضیحات جدید."]
+        );
     }
 
     #[test]

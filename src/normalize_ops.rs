@@ -60,13 +60,13 @@ pub(crate) fn ends_with_particle(text: &str) -> bool {
 pub(crate) const PERSIAN_LETTERS: &str = "آابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهیءؤۀأئ";
 pub(crate) const NON_LEFT_JOINERS: &str = "دۀذاأآورژز";
 const SINGLE_PUNCT: &str = "…،:.؟!؛";
-const OPENER_PUNCT: &str = ">{[(«";
-const CLOSER_PUNCT: &str = "<}])»";
+const OPENER_PUNCT: &str = "{[(«";
+const CLOSER_PUNCT: &str = "}])»";
 pub(crate) const ALL_PUNCT: &str = "…،:.؟!؛>{[(«<}])»-٪@/#";
 const INVISIBLE: &str =
     "\u{200B}\u{200D}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}";
 
-const VERB_SUFFIXES: &[&str] = &["ام", "ای", "است", "ایم", "اید", "اند"];
+const VERB_SUFFIXES: &[&str] = &["ام", "ای", "ایم", "اید", "اند"];
 const PERFECT_SUFFIXES: &[&str] = &[
     "\u{200C}ام",
     "\u{200C}ای",
@@ -314,7 +314,7 @@ pub fn digits(input: &str) -> Cow<'_, str> {
 /// `pub(crate)`, not `pub`: only the masker asks, and widening the frozen surface
 /// would cost a minor version for a helper.
 pub(crate) fn is_digit(ch: char) -> bool {
-    PERSIAN_DIGITS.contains(ch)
+    ('\u{06F0}'..='\u{06F9}').contains(&ch)
         || DIGIT_TABLE
             .get_or_init(|| table(DIGIT_GROUPS))
             .contains_key(&ch)
@@ -326,7 +326,7 @@ pub(crate) fn is_digit(ch: char) -> bool {
 /// only the one that ends or splits Persian prose is mapped.
 pub fn punctuation(input: &str) -> Cow<'_, str> {
     let table = PUNCTUATION_TABLE.get_or_init(|| table(PUNCTUATION_GROUPS));
-    if !input.contains([',', '?']) {
+    if !input.contains([',', '\u{066C}', '?']) {
         return mapped(input, table);
     }
     let mut out = String::with_capacity(input.len() + 8);
@@ -348,7 +348,7 @@ pub fn punctuation(input: &str) -> Cow<'_, str> {
 
 fn inside_code(ch: char, prev: Option<char>, next: Option<char>) -> bool {
     let persian_letter = |c: char| ('\u{600}'..='\u{6FF}').contains(&c) && c.is_alphabetic();
-    matches!(ch, ',' | '?')
+    matches!(ch, ',' | '\u{066C}' | '?')
         && prev.is_some_and(|p| !p.is_whitespace() && !persian_letter(p))
         && next.is_some_and(|n| n.is_ascii_alphanumeric() || n.is_numeric())
 }
@@ -527,7 +527,12 @@ pub fn verbal_spacing<'a>(input: &'a str, morph: &MorphologyEngine) -> Cow<'a, s
             return None;
         }
         let joined = join_parts(prev, core);
-        if is_verb_form(&joined, morph) {
+        let core_joined = joined
+            .strip_prefix("نمی\u{200C}")
+            .or_else(|| joined.strip_prefix("می\u{200C}"))
+            .or_else(|| joined.strip_prefix('ن'))
+            .unwrap_or(&joined);
+        if perfect_form_valid(core_joined, morph) {
             return Some(format!("{joined}{punct}"));
         }
         None
@@ -603,9 +608,12 @@ fn mapped<'a>(input: &'a str, table: &CharMap) -> Cow<'a, str> {
 fn table(groups: &'static [(&'static str, &'static str)]) -> CharMap {
     let mut map =
         CharMap::with_capacity_and_hasher(groups.len() * 4, BuildHasherDefault::default());
+    let mut encoded = [0u8; 4];
     for (chars, replacement) in groups {
         for ch in chars.chars() {
-            map.insert(ch, *replacement);
+            if ch.encode_utf8(&mut encoded) != *replacement {
+                map.insert(ch, *replacement);
+            }
         }
     }
     map
@@ -1759,6 +1767,8 @@ mod tests {
         assert!(matches!(orthographic_spacing("سلام دنیا"), Cow::Borrowed(_)));
         assert!(matches!(orthographic_spacing("سلام  دنیا"), Cow::Owned(_)));
         assert!(matches!(orthographic_spacing(" سلام"), Cow::Owned(_)));
+        assert!(matches!(digits("سال ۱۴۰۴"), Cow::Borrowed(_)));
+        assert!(matches!(punctuation("سلام؟"), Cow::Borrowed(_)));
         let morph = MorphologyEngine::new();
         assert!(matches!(spacing("سلام دنیا", &morph), Cow::Borrowed(_)));
     }
@@ -1874,6 +1884,11 @@ mod tests {
         assert_eq!(verbal_spacing("پس می‌افتیم.", &morph), "پس‌می‌افتیم.");
         assert_eq!(verbal_spacing("می روم.", &morph), "می‌روم.");
         assert_eq!(verbal_spacing("رفته‌است", &morph), "رفته است");
+        assert_eq!(verbal_spacing("رفته است", &morph), "رفته است");
+        assert_eq!(verbal_spacing("نرفته ام", &morph), "نرفته‌ام");
+        assert_eq!(verbal_spacing("خو است", &morph), "خو است");
+        assert_eq!(verbal_spacing("آرا است", &morph), "آرا است");
+        assert_eq!(verbal_spacing("د اند", &morph), "د اند");
         assert_eq!(verbal_spacing("می است", &morph), "می است");
     }
 
@@ -1881,6 +1896,9 @@ mod tests {
     fn spacing_composes_operators() {
         let morph = MorphologyEngine::new();
         assert_eq!(spacing("سلام(دنیا) ! می روم", &morph), "سلام (دنیا)! می‌روم");
+        assert_eq!(punctuation_spacing("به <URL> برو"), "به <URL> برو");
+        assert_eq!(punctuation_spacing("a < b و c > d"), "a < b و c > d");
+        assert_eq!(punctuation("۱٬۲۳۴"), "۱٬۲۳۴");
     }
 
     #[test]

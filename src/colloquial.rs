@@ -21,9 +21,10 @@ pub enum ExpandedTokens<'a> {
     Pair(Cow<'a, str>, Cow<'a, str>),
 }
 
+// `توت` ("mulberry"), `بهت` ("shock"), and `ازمون` ("exam") are ordinary nouns,
+// so they are omitted here rather than guarded in a separate lookalike list.
 pub(crate) const FUSED_PREP_CLITICS: &[(&str, (&str, &str))] = &[
     ("بهم", ("به", "من")),
-    ("بهت", ("به", "تو")),
     ("بهش", ("به", "او")),
     ("بهمون", ("به", "ما")),
     ("بهتون", ("به", "شما")),
@@ -31,11 +32,9 @@ pub(crate) const FUSED_PREP_CLITICS: &[(&str, (&str, &str))] = &[
     ("ازم", ("از", "من")),
     ("ازت", ("از", "تو")),
     ("ازش", ("از", "او")),
-    ("ازمون", ("از", "ما")),
     ("ازتون", ("از", "شما")),
     ("ازشون", ("از", "آن\u{200C}ها")),
     ("توم", ("در", "من")),
-    ("توت", ("در", "تو")),
     ("توش", ("در", "آن")),
     ("توشون", ("در", "آن\u{200C}ها")),
     ("باهام", ("با", "من")),
@@ -51,18 +50,6 @@ pub(crate) const FUSED_PREP_CLITICS: &[(&str, (&str, &str))] = &[
     ("واستون", ("برای", "شما")),
     ("واسشون", ("برای", "آن\u{200C}ها")),
 ];
-
-/// Fused forms that are also ordinary words, so the clitic reading is wrong.
-///
-/// `توت` is mulberry. `بهت` is "shock" (`بهت زده` = stunned) and `ازمون` is the
-/// standard contraction of `آزمون` ("exam"); both are in `nouns.tsv` and
-/// `word_freq.tsv` (`بهت` 1,020,014). Expanding them turned "I was stunned" into
-/// "to you hit I became" and "I have a math exam" into "from us math I have".
-///
-/// `ازت` is not here even though it is in `nouns.tsv` with a high count: that
-/// count comes from the clitic itself ("ازت ممنونم" = "از تو ممنونم"), which is
-/// the reading that should win. The other keys are clitics only.
-pub(crate) const CLITIC_LOOKALIKES: &[&str] = &["توت", "بهت", "ازمون"];
 
 /// Copula lookalikes that the whole-word guard does not already cover.
 ///
@@ -125,7 +112,7 @@ impl ColloquialConverter {
         morph: &MorphologyEngine,
     ) -> ExpandedTokens<'a> {
         for &(colloq, (prep, pron)) in FUSED_PREP_CLITICS {
-            if token == colloq && !CLITIC_LOOKALIKES.contains(&token) {
+            if token == colloq {
                 return ExpandedTokens::Pair(Cow::Borrowed(prep), Cow::Borrowed(pron));
             }
         }
@@ -223,6 +210,19 @@ impl ColloquialConverter {
             ("ب", r)
         };
 
+        // Already a formal 3sg verb (`خوان` + `د`, `دید`, `خواند`): do not re-split
+        // its trailing `ند`/`ید` onto a shorter informal stem (`می‌خواند` -> `می‌خواهند`,
+        // `می‌دید` -> `می‌دهید`). `رید` stays colloquial (`می‌رید` -> `می‌روید`).
+        let formal_3sg = body != "رید"
+            && (morph.present_stem(body).is_some()
+                || body.strip_suffix('د').is_some_and(|s| {
+                    morph.is_known_verb_stem(s) && self.informal_verb_stems.get(s).is_none()
+                }));
+        if formal_3sg {
+            return (!token.starts_with(formal_prefix))
+                .then(|| format!("{}{}", formal_prefix, body));
+        }
+
         for &(colloq_end, formal_end) in COLLOQUIAL_VERB_ENDINGS {
             if let Some(cand_stem) = body.strip_suffix(colloq_end) {
                 if cand_stem.is_empty() {
@@ -245,6 +245,11 @@ impl ColloquialConverter {
         token: &'a str,
         morph: &MorphologyEngine,
     ) -> Option<Cow<'a, str>> {
+        // Formal verbs ending in `وم` (`نروم`, `ندوم`, `شنوم`) must not hit the
+        // colloquial `وم -> ام` noun rule.
+        if morph.is_verb_form(token) {
+            return None;
+        }
         for &(colloq_suf, formal_suf) in COLLOQUIAL_NOUN_SUFFIXES {
             if let Some(stem) = token.strip_suffix(colloq_suf) {
                 let formal_stem = self.to_formal(stem, morph);

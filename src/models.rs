@@ -62,12 +62,23 @@ pub struct TaggedToken {
 /// Split out from the inference paths so the check can be tested without an ONNX
 /// model on disk.
 fn check_labels(what: &str, found: usize, expected: usize) -> Result<(), String> {
+    if expected == 0 {
+        return Err(format!("{what} requires at least one label"));
+    }
     if found == expected {
         return Ok(());
     }
     Err(format!(
         "{what} has {found} labels, labels.json has {expected}"
     ))
+}
+
+/// Validate a 3D `[batch, rows, cols]` tensor shape with a non-empty batch.
+fn shape_3d(what: &str, shape: &[usize]) -> Result<(usize, usize), String> {
+    match shape {
+        &[batch, rows, cols] if batch > 0 => Ok((rows, cols)),
+        _ => Err(format!("{what} has an unexpected shape {shape:?}")),
+    }
 }
 
 /// A named entity merged from BIO-tagged tokens.
@@ -819,8 +830,7 @@ impl ModelPack {
             .ndarray::<f32>()
             .map_err(|error| format!("cannot read hidden states: {error}"))?;
 
-        let sequence = hidden.shape().get(1).copied().unwrap_or(0);
-        let dim = hidden.shape().get(2).copied().unwrap_or(0);
+        let (sequence, dim) = shape_3d("hidden states", hidden.shape())?;
         if sequence == 0 || dim == 0 {
             return Err(format!(
                 "hidden states have an unexpected shape {:?}",
@@ -986,14 +996,12 @@ impl ModelPack {
             .ndarray::<f32>()
             .map_err(|error| format!("cannot read logits: {error}"))?;
 
-        let sequence = logits.shape().get(1).copied().unwrap_or(0);
+        let (sequence, label_count) = shape_3d("logits", logits.shape())?;
         if let Some(&position) = positions.iter().find(|&&position| position >= sequence) {
             return Err(format!(
-                "logits have {} rows but need position {position}",
-                logits.shape().get(1).copied().unwrap_or(0)
+                "logits have {sequence} rows but need position {position}"
             ));
         }
-        let label_count = logits.shape().get(2).copied().unwrap_or(0);
         check_labels("model", label_count, self.labels.len())?;
 
         let mut result = Vec::with_capacity(kept.len());
@@ -1099,9 +1107,8 @@ impl ModelPack {
                 .ok_or_else(|| "model returned no arc scores".to_string())?
                 .ndarray::<f32>()
                 .map_err(|error| format!("cannot read arc scores: {error}"))?;
-            if arcs.shape().get(2).copied() != Some(word_count + 1)
-                || arcs.shape().get(1).copied() != Some(word_count)
-            {
+            let (rows, cols) = shape_3d("arc scores", arcs.shape())?;
+            if rows != word_count || cols != word_count + 1 {
                 return Err("arc scores have an unexpected shape".to_string());
             }
             (0..word_count)
@@ -1135,14 +1142,13 @@ impl ModelPack {
             .ok_or_else(|| "model returned no relation logits".to_string())?
             .ndarray::<f32>()
             .map_err(|error| format!("cannot read relation logits: {error}"))?;
-        let rows = relations.shape().get(1).copied().unwrap_or(0);
+        let (rows, label_count) = shape_3d("relation logits", relations.shape())?;
         if rows < kept.len() {
             return Err(format!(
                 "relation logits have {rows} rows but need {}",
                 kept.len()
             ));
         }
-        let label_count = relations.shape().get(2).copied().unwrap_or(0);
         check_labels("model", label_count, self.labels.len())?;
 
         let mut cursor = 0;
@@ -1351,9 +1357,14 @@ mod tests {
     #[test]
     fn a_wrong_label_count_is_an_error_not_a_panic() {
         assert!(check_labels("model", 3, 3).is_ok());
+        assert!(check_labels("model", 0, 0).is_err());
         let error = check_labels("model", 3, 20).expect_err("a mismatch must be an error");
         assert!(error.contains("3 labels"), "{error}");
         assert!(error.contains("labels.json has 20"), "{error}");
+        assert_eq!(shape_3d("logits", &[1, 4, 3]), Ok((4, 3)));
+        assert!(shape_3d("logits", &[0, 4, 3]).is_err());
+        assert!(shape_3d("logits", &[1, 4, 3, 1]).is_err());
+        assert!(shape_3d("logits", &[4, 3]).is_err());
     }
 
     #[test]

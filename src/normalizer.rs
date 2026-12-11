@@ -137,7 +137,18 @@ impl Normalizer {
         // it to `?y=۱` produces a URL that no longer resolves. `ungroup_digits`
         // and the other stages already know a URL is one token; this reuses the
         // same detector rather than adding a third scanner.
-        let urls = crate::normalize_ops::unsplittable_spans(input);
+        let urls = if self.config.unify_digits
+            && input.bytes().any(|b| b.is_ascii_digit())
+            && (input.contains([':', '/'])
+                || input
+                    .as_bytes()
+                    .windows(4)
+                    .any(|w| w.eq_ignore_ascii_case(b"www.")))
+        {
+            crate::normalize_ops::unsplittable_spans(input)
+        } else {
+            Vec::new()
+        };
         let mut next_url = 0;
 
         for (byte_idx, ch) in input.char_indices() {

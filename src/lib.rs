@@ -708,12 +708,16 @@ mod py_bindings {
     impl dates::Jalali {
         /// Build a date from a Jalali year, month and day.
         #[new]
-        pub fn py_new(year: i32, month: u8, day: u8) -> PyResult<Self> {
-            Self::new(year, month, day).ok_or_else(|| {
+        pub fn py_new(year: i128, month: i128, day: i128) -> PyResult<Self> {
+            let invalid = || {
                 pyo3::exceptions::PyValueError::new_err(format!(
                     "invalid Jalali date: {year}-{month}-{day}"
                 ))
-            })
+            };
+            let year = i32::try_from(year).map_err(|_| invalid())?;
+            let month = u8::try_from(month).map_err(|_| invalid())?;
+            let day = u8::try_from(day).map_err(|_| invalid())?;
+            Self::new(year, month, day).ok_or_else(invalid)
         }
 
         /// Parse a Jalali date out of text, or `None` when there is none.
@@ -725,7 +729,10 @@ mod py_bindings {
         /// Convert a Gregorian year, month and day to a Jalali date.
         #[staticmethod]
         #[pyo3(name = "from_gregorian")]
-        pub fn py_from_gregorian(year: i32, month: u8, day: u8) -> Option<Self> {
+        pub fn py_from_gregorian(year: i128, month: i128, day: i128) -> Option<Self> {
+            let year = i32::try_from(year).ok()?;
+            let month = u8::try_from(month).ok()?;
+            let day = u8::try_from(day).ok()?;
             Self::from_gregorian(dates::Gregorian { year, month, day })
         }
 
@@ -1088,32 +1095,77 @@ mod py_bindings {
 
         /// Python `keyboard_noise`: default options with the optional `seed`.
         #[pyo3(name = "keyboard_noise", signature = (text, seed=None))]
-        pub fn py_keyboard_noise(&self, py: Python<'_>, text: &str, seed: Option<u64>) -> String {
+        pub fn py_keyboard_noise(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            seed: Option<i128>,
+        ) -> PyResult<String> {
+            let seed = seed
+                .map(|s| {
+                    u64::try_from(s).map_err(|_| {
+                        pyo3::exceptions::PyValueError::new_err(format!(
+                            "seed must be in 0..={}, got {s}",
+                            u64::MAX
+                        ))
+                    })
+                })
+                .transpose()?;
             let options = augment::KeyboardNoiseOptions {
                 seed,
                 ..Default::default()
             };
-            py.allow_threads(|| augment::keyboard_noise(text, options))
+            Ok(py.allow_threads(|| augment::keyboard_noise(text, options)))
         }
 
         /// Python `ocr_noise`: default options with the optional `seed`.
         #[pyo3(name = "ocr_noise", signature = (text, seed=None))]
-        pub fn py_ocr_noise(&self, py: Python<'_>, text: &str, seed: Option<u64>) -> String {
+        pub fn py_ocr_noise(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            seed: Option<i128>,
+        ) -> PyResult<String> {
+            let seed = seed
+                .map(|s| {
+                    u64::try_from(s).map_err(|_| {
+                        pyo3::exceptions::PyValueError::new_err(format!(
+                            "seed must be in 0..={}, got {s}",
+                            u64::MAX
+                        ))
+                    })
+                })
+                .transpose()?;
             let options = augment::OcrNoiseOptions {
                 seed,
                 ..Default::default()
             };
-            py.allow_threads(|| augment::ocr_noise(text, options))
+            Ok(py.allow_threads(|| augment::ocr_noise(text, options)))
         }
 
         /// Python `whitespace_noise`: default options with the optional `seed`.
         #[pyo3(name = "whitespace_noise", signature = (text, seed=None))]
-        pub fn py_whitespace_noise(&self, py: Python<'_>, text: &str, seed: Option<u64>) -> String {
+        pub fn py_whitespace_noise(
+            &self,
+            py: Python<'_>,
+            text: &str,
+            seed: Option<i128>,
+        ) -> PyResult<String> {
+            let seed = seed
+                .map(|s| {
+                    u64::try_from(s).map_err(|_| {
+                        pyo3::exceptions::PyValueError::new_err(format!(
+                            "seed must be in 0..={}, got {s}",
+                            u64::MAX
+                        ))
+                    })
+                })
+                .transpose()?;
             let options = augment::WhitespaceNoiseOptions {
                 seed,
                 ..Default::default()
             };
-            py.allow_threads(|| augment::whitespace_noise(text, options))
+            Ok(py.allow_threads(|| augment::whitespace_noise(text, options)))
         }
 
         /// Python `to_tajik`: Persian letters to Tajik Cyrillic.
@@ -1223,7 +1275,7 @@ mod py_bindings {
 
         /// Python `possessive`: possessive form for person `0..=5`, or `None`.
         #[pyo3(name = "possessive")]
-        pub fn py_possessive(&self, noun: &str, person: isize) -> Option<String> {
+        pub fn py_possessive(&self, noun: &str, person: i128) -> Option<String> {
             self.possessive(noun, usize::try_from(person).ok()?)
         }
 
@@ -2047,6 +2099,57 @@ mod tests {
         assert_eq!(nlp.process("میان").formal_text, "میان");
         assert_eq!(nlp.process("می\u{200C}آیم").formal_text, "می\u{200C}آیم");
         assert_eq!(nlp.process("میناوند").formal_text, "میناوند");
+        // Formal 3sg verbs must not re-split onto shorter informal stems.
+        for formal in [
+            "می\u{200C}خواند",
+            "نمی\u{200C}خواند",
+            "بخواند",
+            "می\u{200C}دید",
+            "نمی\u{200C}دید",
+        ] {
+            assert_eq!(
+                nlp.process(formal).formal_text,
+                formal,
+                "formal({formal:?})"
+            );
+        }
+        assert_eq!(nlp.process("میخواند").formal_text, "می\u{200C}خواند");
+        assert_eq!(nlp.process("می\u{200C}رید").formal_text, "می\u{200C}روید");
+        // Ezafe attaches to `کتاب`, not `یک`, in both colloquial and formal forms.
+        for s in ["یک کتاب خوب می\u{200C}خونه", "یک کتاب خوب می\u{200C}خواند"]
+        {
+            let doc = nlp.process(s);
+            assert_eq!(doc.formal_text, "یک کتاب خوب می\u{200C}خواند");
+            assert_eq!(doc.ezafe_markers, [false, true, false, false], "{s:?}");
+        }
+        // Glided ا-initial verbs, separable-preverb verbs, and formal verb/noun guards.
+        assert_eq!(nlp.morphology.lemmatize("بیفتم"), "افتاد");
+        assert_eq!(nlp.morphology.lemmatize("نیفتادم"), "افتاد");
+        assert_eq!(nlp.morphology.lemmatize("بیندازم"), "انداخت");
+        assert_eq!(nlp.morphology.lemmatize("برمی\u{200C}گردم"), "برگشت");
+        assert_eq!(nlp.morphology.lemmatize("برنگشتم"), "برگشت");
+        assert_eq!(nlp.morphology.lemmatize("بازنگشت"), "بازگشت");
+        assert!(nlp.conjugate("بیفتم").is_some());
+        assert!(nlp.conjugate("بازنیامدم").is_some());
+        assert!(nlp.conjugate("میدان").is_none());
+        assert!(nlp.conjugate("میسر").is_none());
+        assert_eq!(nlp.process("نروم").formal_text, "نروم");
+        assert_eq!(nlp.process("ندوم").formal_text, "ندوم");
+        // Past-only verbs (no present stem) must not over-stem as nouns.
+        assert_eq!(nlp.stem("جهیدیم"), "جهید");
+        assert_eq!(nlp.stem("بریدیم"), "برید");
+        // Omitted clitic lookalikes (`توت`, `بهت`, `ازمون`) still strip noun suffixes.
+        assert_eq!(nlp.morphology.lemmatize("توتها"), "توت");
+        assert_eq!(nlp.stem("توتش"), "توت");
+        assert_eq!(nlp.split_token("توتها"), ["توت", "ها"]);
+        // Non-participle nouns with ZWNJ clitics keep their noun lemma.
+        assert_eq!(nlp.morphology.lemmatize("آماده\u{200C}ام"), "آماده");
+        assert_eq!(nlp.morphology.lemmatize("رشته\u{200C}ام"), "رشته");
+        assert_eq!(
+            dates::parse("۱۲ مرداد\u{200C}ماه ۱۴۰۲"),
+            dates::Jalali::new(1402, 5, 12)
+        );
+        assert_eq!(transliterate::to_tajik("\u{0643}تاب"), "ктоб");
     }
 
     #[test]
