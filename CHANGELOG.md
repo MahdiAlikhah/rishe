@@ -9,6 +9,34 @@ in the pack manifest and on the model repository.
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-11
+
+### Fixed
+
+- **Masking, normalization & tokenization:**
+  - Fixed `<EMAIL>`/`<URL>` placeholder ordering in `apply_in_segments` and stopped punctuation spacing from splitting `<URL>` / `<EMAIL>` placeholders or `<`/`>` comparisons.
+  - Fixed whole-word matching in `for_each_word_match` (`persianize`, offensive masker) so a boundary-rejected match retries past the overlap instead of skipping valid matches (`خوب سایت`, `سوزن جنده`).
+  - Fixed `WordTokenizer::replace_numbers` skipping letter-attached digits (`v1.0.4`) in linear time (eliminating an O(n²) blowup on long digit runs).
+  - Preserved ZWJ/flag/keycap emoji clusters in `Tokenizer::tokenize` and `separate_emoji`, preserved Persian thousands separator `٬` inside numbers, and stopped numeric tokens from triggering abbreviation dots in sentence boundary detection.
+  - Avoided unnecessary allocations in `normalize_ops::digits` and `punctuation` on already-clean inputs (`Cow::Borrowed`) and skipped self-mappings when building lookup tables.
+- **Morphology, colloquial, spell check, ezafe & stemmer:**
+  - Guarded formal 3sg verbs (`می‌خواند`, `می‌دید`) and verb forms (`نروم`) against colloquial re-splitting, and guarded `spell_correct` against rewriting valid verb forms (`در را بست`, `بازنگشت`).
+  - Restored leading `ا` in `glided_verb_lemma` (`بیفتم`/`نیفتادم` → `افتاد`), handled separable-preverb verbs in `lemmatize` (`برمی‌گردم`/`برنگشتم` → `برگشت`), restored `ی`-glide in negated preverb roots (`بازنیامدم`), prevented `میدان`/`میسر` from conjugating, stopped `NON_PARTICIPLE_NOUNS` + enclitic copula (`آماده‌ام`, `رشته‌ام`) from collapsing to past verbs, and guarded `verbal_spacing` (`خو است`, `اگر خواهد برود`).
+  - Excluded `یک` as an ezafe head, gated numeric heads and bare past stems in `ezafe` and `stemmer`, fixed `توتها` stemming, and preserved punctuation phrase boundaries in `textrank`.
+  - Parsed Jalali month names with ZWNJ before `ماه` (`۱۲ مرداد‌ماه ۱۴۰۲`) and mapped Arabic `ك` (`\u0643`) to `к` in `to_tajik`.
+- **Hub, CLI, ONNX models & embeddings:**
+  - Validated 3-D ONNX output shapes (`[batch>0, rows, cols]`) and non-empty label lists across all four model paths.
+  - Hardened `hub` download locks (error propagation, atomic stale-lock takeover via `.reclaim`, refusal to delete live locks, throttled `touch()`), case-insensitive HTTPS check, saturating resume length, silent Python `hub.verify()`, non-zero CLI verify exit, and upfront CLI flag/subcommand validation before reading stdin.
+  - Rejected zero/excess `.vec` rows and undersized `.rvec` files before allocation, used `f64` accumulation in `sentence_vector`, and avoided double-formatting JSON vectors in CLI `embed`.
+- **Python bindings, wrappers & CI:**
+  - Accepted arbitrary Python integers in PyO3 bindings (`JalaliDate`, `from_gregorian`, noise seeds, `possessive`) and raised `ValueError` / returned `None` instead of `OverflowError`.
+  - Rejected bare `str` inputs in `embed_batch`/`rank`, materialized candidate iterators once in `rank`, enforced strict ASCII-digit `HEAD` and empty feature pairs in `ConlluReader`, and fixed `rishe.compat.Normalizer(correct_spacing=False)`.
+  - Tightened `scripts/extract_lexicons.py --check` + `tests/lexicons.rs` veto assertions, pinned `maturin>=1.5,<2.0`, and added `cargo package --locked` to CI.
+
+### Added
+
+- `--reranker` evaluation support in `scripts/benchmark_retrieval.py` and updated `docs/BENCHMARKS.md`.
+
 ## [1.1.4] - 2026-12-09
 
 ### Fixed
