@@ -4,8 +4,9 @@
 
 # Rishe (ریشه)
 
-Fast Persian NLP and morphology for Python. Prebuilt wheels, no Python
-dependencies, and the base pipeline needs no model downloads.
+**Persian (Farsi) NLP in one small install: one package, no dependencies, no model
+download.** Normalization, tokenization, lemmatization, colloquial → formal
+rewriting, spell correction, Jalali dates and more, on a Rust core.
 
 <p align="center">
   <a href="https://pepy.tech/projects/rishe">
@@ -21,7 +22,8 @@ dependencies, and the base pipeline needs no model downloads.
 pip install rishe
 ```
 
-Wheels for CPython 3.9 – 3.14: Linux (glibc and musl), macOS (Intel and Apple
+No compiler, NumPy, ONNX Runtime or lexicon files. Wheels for CPython 3.9 – 3.14:
+Linux (x86_64 and arm64, glibc and musl), macOS (Intel and Apple
 Silicon) and Windows x86_64. On 3.8 or older `pip` stops with `No matching
 distribution found`; there is no wheel for it. Free-threaded CPython (`3.13t`,
 `3.14t`) and PyPy are not supported. Building from a source release needs
@@ -60,6 +62,56 @@ them share one default pipeline, created on first use. `Pipeline(...)` remains
 for configuration (model packs, normalizer flags) and for the methods that have
 no module-level function, such as `conjugate`, `rake`, `textrank` and
 `spell_correct`.
+
+## Which call does what
+
+Everything here works right after `pip install rishe`, offline.
+
+| Task | Call | Result |
+|---|---|---|
+| Normalize text | `rishe.normalize("مي كنم")` | `'می‌کنم'` |
+| Split words | `rishe.tokenize("کتاب‌ها را خواندم.")` | `['کتاب‌ها', 'را', 'خواندم', '.']` |
+| Split sentences | `rishe.sent_tokenize("یک. دو! سه؟")` | `['یک.', 'دو!', 'سه؟']` |
+| Lemmatize | `rishe.lemmatize("می‌روم")` | `'رفت'` |
+| Stem | `rishe.stem("کتاب‌ها")` | `'کتاب'` |
+| Colloquial → formal | `rishe.process("می‌ره کتابخونه").formal_text` | `'می‌رود کتابخانه'` |
+| Mask emails, links and more | `rishe.mask("ایمیل: info@rishe.dev", ["email"])` | `'ایمیل: <EMAIL>'` |
+| Parse a Jalali date | `rishe.parse_date("۱۲ مرداد ۱۴۰۲").iso` | `'2023-08-03'` |
+| Conjugate a verb | `rishe.pipeline().conjugate("رفت")["present"][0]` | `'می‌روم'` |
+| Correct spelling | `rishe.pipeline().spell_correct("سسلام بر ششما")` | `'سلام بر شما'` |
+| Everything at once | `rishe.process(text)` | `.tokens`, `.lemmas`, `.sentences`, `.formal_text` |
+
+POS, NER, dependency parsing and embeddings need a one-time download with
+`rishe hub pull`.
+
+## How it compares
+
+`pip install` into a fresh environment (Windows, Python 3.13, December 2026):
+
+| | Rishe | Hazm 0.12.1 | Shekar 1.8.0 | DadmaTools 2.3.6 |
+|---|---|---|---|---|
+| Python versions | **3.9 – 3.14** | 3.12 – 3.13 | 3.11+ | 3.11 – 3.12 |
+| Packages installed | **1** | 24 | 11 | 26 direct dependencies |
+| Added on disk | **30 MB** | 54 MB | 123 MB | not measured |
+
+Accuracy and single-thread speed on the UD Persian test sets:
+
+| | Rishe | Hazm 0.12.1 | Shekar 1.8.0 |
+|---|---|---|---|
+| Token F1, Seraji / PerDT | **1.0000** / **0.9989** | 0.9810 / 0.9609 | 0.9992 / 0.9976 |
+| Lemma accuracy, Seraji / PerDT | **0.9557** / **0.9642** | 0.9048 / 0.9009 | 0.8037 / 0.8105 |
+| Normalize, ms per sentence | **0.0018** | 0.1019 | 0.1000 |
+| Tokenize, ms per sentence | 0.0043 | 0.0058 | 0.0043 |
+
+Rishe's lexicons derive from Hazm's data files, so the lemma comparison with Hazm
+is not independent. Method, caveats and the script that reproduces these numbers:
+[benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/BENCHMARKS.md).
+
+**When something else fits better:** DadmaTools for constituency parsing, Shekar
+or DadmaTools for sentiment analysis. Rishe has neither. Shekar's POS tagger also scored
+higher on PerDT (97.39 against 96.80, Shekar 1.7.0), while Rishe's scored higher on Seraji
+(94.89 against 82.50); see the [model benchmarks](https://github.com/MahdiAlikhah/rishe/blob/main/docs/MODEL_BENCHMARKS.md). Rishe does
+not support PyPy or free-threaded CPython.
 
 ## Class-based API
 
@@ -135,7 +187,7 @@ pipe.normalize("﷽ 1𝟮3٤٥⓺", stages=["arabic_unicode", "digits"])
 
 pipe.mask("سلام @user، به https://rishe.dev یا info@rishe.dev بنویس.",
           maskers=["url", "email", "mention"])
-# 'سلام   به <URL> یا <EMAIL> بنویس.'
+# 'سلام  ، به <URL> یا <EMAIL> بنویس.'
 ```
 
 ### Utilities, keywords and transliteration
@@ -179,9 +231,8 @@ Options include `join_verb_parts`, `join_abbreviations`, `separate_emoji`,
 
 ### Corpora
 
-The readers parse CoNLL-U, PEYMA and one-sentence-per-line text. The sample
-corpora live in the GitHub repository, not in the wheel or the sdist, so point
-the path at your own file:
+The readers parse CoNLL-U, PEYMA and one-sentence-per-line text. No corpus is
+included, so point the path at your own file:
 
 ```python
 from rishe import ConlluReader, PeymaReader, PlainTextReader
@@ -191,9 +242,7 @@ for sentence in ConlluReader("fa_perdt-ud-test.conllu"):
 ```
 
 `ConlluReader` handles CoNLL-U, `PeymaReader` reads the PEYMA format and
-`PlainTextReader` reads one sentence per line. The test corpora used in this
-repo's own suite are under `data/corpora/` in the repository (gitignored, so a
-clone does not fetch them); see `scripts/pull_test_packs.py`.
+`PlainTextReader` reads one sentence per line.
 
 ## Model packs
 
@@ -291,6 +340,8 @@ Dual-licensed under
 [MIT](https://github.com/MahdiAlikhah/rishe/blob/main/LICENSE-MIT), at your
 option. Lexicon attributions are in
 [NOTICE.md](https://github.com/MahdiAlikhah/rishe/blob/main/NOTICE.md).
+The compiled-in lexicon includes 499 lemma rows derived from Universal Dependencies
+treebanks, which are CC BY-SA 4.0.
 
 The code license does not cover downloaded model weights. The
 `rishe-embed-fa-300-v2` vectors are released under CC BY-SA 4.0, and each

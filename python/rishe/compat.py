@@ -13,6 +13,7 @@ are rejected rather than silently ignored.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import List, Optional, Tuple
 
@@ -29,6 +30,12 @@ __all__ = [
     "word_tokenize",
     "sent_tokenize",
 ]
+
+# A link or an email address. `=` and `+` are symbols, but dropping them from
+# `?a=1` gives a link that no longer works.
+_ADDRESS = re.compile(
+    r"((?:https?://|ftp://|www\.)\S+|[\w.%+-]+@[\w-]+(?:\.[\w-]+)+)", re.IGNORECASE
+)
 
 
 class Normalizer:
@@ -116,7 +123,12 @@ class Normalizer:
         if not drop:
             # Nothing was removed, so any run of spaces is the caller's own.
             return text
-        kept = text.translate({ord(ch): None for ch in drop})
+        table = {ord(ch): None for ch in drop}
+        # `split` on one group alternates text and address.
+        kept = "".join(
+            part if index % 2 else part.translate(table)
+            for index, part in enumerate(_ADDRESS.split(text))
+        )
         # Removing a symbol leaves a hole, and `کتاب © ۲۰۰۰` became `کتاب  ۲۰۰۰`.
         # Collapse the spaces only when spacing normalization is enabled.
         if self._correct_spacing:

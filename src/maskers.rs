@@ -124,18 +124,36 @@ fn apply_in_segments(text: &str, op: MaskOp, mask: Option<&str>, protected: &[&s
     // Scan left-to-right so separators stay in document order across placeholders.
     let mut pieces = Vec::new();
     let mut separators = Vec::new();
-    let mut rest = text;
-    while let Some((index, placeholder)) = protected
+    // Each placeholder remembers its next hit and searches again only once that is
+    // consumed: restarting every search per hit rescanned the document for a
+    // placeholder that never occurs, which was quadratic in the number of links.
+    let mut upcoming: Vec<(usize, &str)> = protected
         .iter()
         .filter(|p| !p.is_empty())
-        .filter_map(|&p| rest.find(p).map(|i| (i, p)))
+        .filter_map(|&p| text.find(p).map(|i| (i, p)))
+        .collect();
+    let mut consumed = 0;
+    while let Some(&(index, placeholder)) = upcoming
+        .iter()
         .min_by(|(i1, p1), (i2, p2)| i1.cmp(i2).then_with(|| p2.len().cmp(&p1.len())))
     {
-        pieces.push(rest[..index].to_string());
+        pieces.push(text[consumed..index].to_string());
         separators.push(placeholder);
-        rest = &rest[index + placeholder.len()..];
+        consumed = index + placeholder.len();
+        upcoming.retain_mut(|(next, p)| {
+            if *next >= consumed {
+                return true;
+            }
+            match text[consumed..].find(*p) {
+                Some(i) => {
+                    *next = consumed + i;
+                    true
+                }
+                None => false,
+            }
+        });
     }
-    pieces.push(rest.to_string());
+    pieces.push(text[consumed..].to_string());
 
     let last = pieces.len().saturating_sub(1);
     for (index, piece) in pieces.iter_mut().enumerate() {
@@ -1325,6 +1343,29 @@ mod tests {
         assert!(
             large < small * 32,
             "8x the ZWNJ runs took {}x the time, so the scan is not linear",
+            large / small
+        );
+    }
+
+    #[test]
+    fn masking_many_links_stays_linear() {
+        // One placeholder cannot show it: the cost came from searching again for
+        // `<EMAIL>`, which this text never holds, after every `<URL>`.
+        use std::time::Instant;
+
+        let time = |n: usize| {
+            let text = "خبر در https://a.example/x است\n".repeat(n);
+            let start = Instant::now();
+            let out = apply_chain(&text, &[MaskOp::Url, MaskOp::Email], None);
+            assert_eq!(out.matches("<URL>").count(), n);
+            start.elapsed().as_nanos().max(1)
+        };
+
+        let small = time(1_000);
+        let large = time(8_000);
+        assert!(
+            large < small * 32,
+            "8x the links took {}x the time, so the scan is not linear",
             large / small
         );
     }

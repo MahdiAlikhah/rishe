@@ -7,7 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Model packs are versioned separately from the crate; their versions are recorded
 in the pack manifest and on the model repository.
 
-## [Unreleased]
+## [1.1.6] - 2026-12-25
+
+### Fixed
+
+- **Links, email addresses and `@handles` survive normalization.** `normalize`
+  turned `ali1990@gmail.com` into `ali۱۹۹۰@gmail.com`, and the `digits`,
+  `punctuation`, `repeated_letters` and `spacing` stages broke addresses in more
+  ways (`info@rishe. ir`, `ww.a۱.com`). `rishe.compat.Normalizer` runs those stages
+  by default, so `mask` could no longer find the address afterwards. A name such as
+  `file.txt` stays one token as well, and `تاریخ:1402/05/12` is no longer taken for
+  a path, so its digits are unified.
+- **`spell_correct` leaves lexicon words alone.** It never consulted the noun
+  lexicon and rewrote about one correct word in twenty (`تیم ملی ایرانی` →
+  `تیر ملی ایران`). On the UD test sets this falls from about 5% to under 0.5%. A typo
+  that happens to be a lexicon word is no longer corrected either.
+- **`process` no longer damages formal text** in two cases: past participles
+  (`می‌رفته` → `می‌رفتد`) and nouns in `س` with an attached `ت` (`کلاست` →
+  `کلا است`).
+- **Models and embeddings accept the Arabic `ي`/`ك`.** The packs hold only the
+  Persian letters, so NER missed names and `Embeddings` reported known words as
+  unknown. The returned text and offsets are still the caller's.
+- **`mask` is linear in the number of links.** 20,000 links took 7.7 s and now
+  take 0.05 s.
+- **`conjugate`** returned no present tense for 62 verbs (`خوابید`, `کوبید`,
+  `شتافت`) and dropped the `ی` after a stem in `ا` (`می‌افزام` → `می‌افزایم`).
+- **A decomposed `ئ` or `ؤ` keeps its hamza.** `مسئول` from macOS or PDF text became
+  `مسیول`.
+
+### Changed
+
+- `docs/MODEL_BENCHMARKS.md` now states that the published NER scores overlap with
+  the training data: 71% of the mixed test set and 24% of the PEYMA test set appear
+  in it word for word.
+- The READMEs open with installation, a table of which call does what, and a
+  measured comparison with Hazm, Shekar and DadmaTools, including when to use
+  them instead. PyPI's documentation link points at the Python docs.
+- `docs/BENCHMARKS.md` is re-measured against Shekar 1.8.0. The old speed rows
+  were out of date: the full pipeline takes 0.029 ms per sentence, not 0.016.
+- `scripts/accuracy.py` also gates how much correct text `spell_correct` and
+  `process` change.
 
 ## [1.1.5] - 2026-12-11
 
@@ -1748,7 +1787,10 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.5...v1.1.6
+[1.1.5]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.4...v1.1.5
+[1.1.4]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.0...v1.1.1

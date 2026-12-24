@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use tokenizers::Tokenizer as ModelTokenizer;
 use tract::prelude::*;
 
+use crate::normalize_ops::fold_arabic_letters;
 use crate::tokenizer::Tokenizer as WordTokenizer;
 
 tract::impl_ndarray_interop!();
@@ -732,7 +733,7 @@ impl ModelPack {
         for word in words {
             let encoding = self
                 .tokenizer
-                .encode(*word, false)
+                .encode(fold_arabic_letters(word).as_ref(), false)
                 .map_err(|error| format!("cannot tokenize {word:?}: {error}"))?;
             let mut pieces = encoding.get_ids().to_vec();
             if pieces.is_empty() {

@@ -4,7 +4,8 @@
 
 # Rishe (ریشه)
 
-**Fast Persian NLP and morphology, built in Rust.**
+**Persian (Farsi) NLP in one small install: one package, no dependencies, no model
+download.**
 
 <p align="center">
   <a href="https://pypi.org/project/rishe/"><img src="https://img.shields.io/pypi/pyversions/rishe" alt="Supported Python versions"></a>
@@ -20,18 +21,18 @@
   <a href="README.crates.md">Rust</a>
 </p>
 
-Rishe turns raw Persian text into clean, structured data: normalized text,
-tokens, sentences, lemmas, ezafe markers, stems, verb forms, spell suggestions
-and optional POS/NER tags or dependency trees. One engine, prebuilt Python
-wheels and a Rust crate.
+```bash
+pip install rishe
+```
 
-## Choose your entry point
+Prebuilt wheels for CPython 3.9 – 3.14 on Linux (x86_64 and arm64, glibc and musl),
+macOS (Intel and Apple Silicon) and Windows x86_64. No compiler, NumPy, ONNX Runtime
+or lexicon files. For Rust, `cargo add rishe` (Rust 1.88+; model packs need 1.91);
+for the command line, `cargo install rishe`.
 
-- **Python** — `pip install rishe` (CPython 3.9 – 3.14, no Python dependencies).
-  Read [README.pypi.md](README.pypi.md) or the [PyPI page](https://pypi.org/project/rishe/).
-- **Rust** — `cargo add rishe` (Rust 1.88+; model packs need 1.91), or
-  `cargo install rishe` for the CLI. Read [README.crates.md](README.crates.md)
-  or the [crates.io page](https://crates.io/crates/rishe).
+Rishe turns raw Persian text into normalized text, tokens, sentences, lemmas, stems,
+ezafe markers and verb forms, rewrites colloquial writing as formal, and parses
+Jalali dates. POS, NER and dependency parsing are optional downloads.
 
 ## Quick start
 
@@ -64,6 +65,60 @@ function.
 More Python usage is in [README.pypi.md](README.pypi.md); the Rust API is in
 [README.crates.md](README.crates.md). Persian readers can start with
 [README.fa.md](README.fa.md).
+
+## Which call does what
+
+Everything here works right after `pip install rishe`, offline.
+
+| Task | Call | Result |
+|---|---|---|
+| Normalize text | `rishe.normalize("مي كنم")` | `'می‌کنم'` |
+| Split words | `rishe.tokenize("کتاب‌ها را خواندم.")` | `['کتاب‌ها', 'را', 'خواندم', '.']` |
+| Split sentences | `rishe.sent_tokenize("یک. دو! سه؟")` | `['یک.', 'دو!', 'سه؟']` |
+| Lemmatize | `rishe.lemmatize("می‌روم")` | `'رفت'` |
+| Stem | `rishe.stem("کتاب‌ها")` | `'کتاب'` |
+| Colloquial → formal | `rishe.process("می‌ره کتابخونه").formal_text` | `'می‌رود کتابخانه'` |
+| Mask emails, links and more | `rishe.mask("ایمیل: info@rishe.dev", ["email"])` | `'ایمیل: <EMAIL>'` |
+| Parse a Jalali date | `rishe.parse_date("۱۲ مرداد ۱۴۰۲").iso` | `'2023-08-03'` |
+| Conjugate a verb | `rishe.pipeline().conjugate("رفت")["present"][0]` | `'می‌روم'` |
+| Correct spelling | `rishe.pipeline().spell_correct("سسلام بر ششما")` | `'سلام بر شما'` |
+| Everything at once | `rishe.process(text)` | `.tokens`, `.lemmas`, `.sentences`, `.formal_text` |
+
+POS, NER, dependency parsing and embeddings need a one-time download with
+`rishe hub pull`.
+
+## How it compares
+
+`pip install` into a fresh environment (Windows, Python 3.13, December 2026):
+
+| | Rishe | Hazm 0.12.1 | Shekar 1.8.0 | DadmaTools 2.3.6 |
+|---|---|---|---|---|
+| Python versions | **3.9 – 3.14** | 3.12 – 3.13 | 3.11+ | 3.11 – 3.12 |
+| Packages installed | **1** | 24 | 11 | 26 direct dependencies |
+| Added on disk | **30 MB** | 54 MB | 123 MB | not measured |
+
+Accuracy and single-thread speed on the UD Persian test sets:
+
+| | Rishe | Hazm 0.12.1 | Shekar 1.8.0 |
+|---|---|---|---|
+| Token F1, Seraji / PerDT | **1.0000** / **0.9989** | 0.9810 / 0.9609 | 0.9992 / 0.9976 |
+| Lemma accuracy, Seraji / PerDT | **0.9557** / **0.9642** | 0.9048 / 0.9009 | 0.8037 / 0.8105 |
+| Normalize, ms per sentence | **0.0018** | 0.1019 | 0.1000 |
+| Tokenize, ms per sentence | 0.0043 | 0.0058 | 0.0043 |
+
+Rishe's lexicons derive from Hazm's data files, so the lemma comparison with Hazm
+is not independent. Method, caveats and the script that reproduces these numbers:
+[benchmarks](docs/BENCHMARKS.md).
+
+**When something else fits better:** DadmaTools for constituency parsing, Shekar
+or DadmaTools for sentiment analysis. Rishe has neither. Shekar's POS tagger also scored
+higher on PerDT (97.39 against 96.80, Shekar 1.7.0), while Rishe's scored higher on Seraji
+(94.89 against 82.50); see the [model benchmarks](docs/MODEL_BENCHMARKS.md). Rishe does
+not support PyPy or free-threaded CPython.
+
+Moving from Hazm? The class names are the same, so start with
+`from rishe.compat import Normalizer, WordTokenizer, Lemmatizer` and read the
+[migration guide](docs/migrating-from-hazm.md).
 
 ## What it does
 
@@ -98,6 +153,7 @@ vectors = Embeddings(hub.path("rishe-embed-fa-300-v2"))
 vectors.most_similar("کتاب", 5)
 vectors.sentence_similarity("این کتاب خوب است", "کتاب خوبی بود")
 ```
+
 ## Architecture
 
 - **Rust core** — normalization, tokenization, morphology, embedding math and
@@ -127,10 +183,11 @@ Bug reports and [wrong-output reports](https://github.com/MahdiAlikhah/rishe/iss
 
 Dual-licensed under [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT).
 Lexicon attributions are in [NOTICE.md](NOTICE.md).
+The compiled-in lexicon includes 499 lemma rows derived from Universal Dependencies
+treebanks, which are CC BY-SA 4.0.
 
 The code license does not cover downloaded model weights: the
 `rishe-embed-fa-300-v2` vectors are released under CC BY-SA 4.0, and each
 optional task pack carries its own terms. See [NOTICE.md](NOTICE.md).
 
 Built by Mahdi Alikhah.
-

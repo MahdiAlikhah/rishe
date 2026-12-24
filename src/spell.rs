@@ -115,6 +115,9 @@ impl SpellChecker {
                 || token.text.chars().count() < 3
                 || stopwords::is_stopword(token.text)
                 || self.contains(token.text)
+                // The frequency list lacks common words (`ایرانی`, `تیم`) that the
+                // lexicon has; without this one word in twenty was "corrected".
+                || morphology.is_known_noun(token.text)
                 || !token.text.chars().any(|ch| ALPHABET.contains(&ch))
                 // Last, and only for a real candidate: a word the morphology can
                 // read (including 3sg past verbs whose lemma equals themselves) is not a misspelling.

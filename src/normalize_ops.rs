@@ -300,8 +300,22 @@ pub fn arabic_unicode(input: &str) -> Cow<'_, str> {
 }
 
 /// Map Arabic, math and circled digits to Persian digits.
+///
+/// Digits inside a URL, an email address or an `@handle` stay as they are.
 pub fn digits(input: &str) -> Cow<'_, str> {
-    mapped(input, DIGIT_TABLE.get_or_init(|| table(DIGIT_GROUPS)))
+    let table = DIGIT_TABLE.get_or_init(|| table(DIGIT_GROUPS));
+    outside_addresses(input, |text| mapped(text, table))
+}
+
+/// Persian spelling of a word typed on an Arabic keyboard, one letter for one.
+///
+/// Model vocabularies hold only the Persian letters, so a lookup folds first; the
+/// caller keeps the original text, and offsets stay valid.
+pub(crate) fn fold_arabic_letters(word: &str) -> Cow<'_, str> {
+    if !word.contains(['ي', 'ى', 'ك']) {
+        return Cow::Borrowed(word);
+    }
+    Cow::Owned(word.replace(['ي', 'ى'], "ی").replace('ك', "ک"))
 }
 
 /// Whether `ch` is a digit this crate normalizes to a Persian digit.
@@ -323,8 +337,13 @@ pub(crate) fn is_digit(ch: char) -> bool {
 /// Map punctuation variants to Persian punctuation.
 ///
 /// An ASCII `,` or `?` inside a number or URL (`۱,۲۳۴`, `/?q=1`) is left alone:
-/// only the one that ends or splits Persian prose is mapped.
+/// only the one that ends or splits Persian prose is mapped. Nothing inside a URL
+/// or an email address is mapped.
 pub fn punctuation(input: &str) -> Cow<'_, str> {
+    outside_addresses(input, map_punctuation)
+}
+
+fn map_punctuation(input: &str) -> Cow<'_, str> {
     let table = PUNCTUATION_TABLE.get_or_init(|| table(PUNCTUATION_GROUPS));
     if !input.contains([',', '\u{066C}', '?']) {
         return mapped(input, table);
@@ -378,8 +397,12 @@ pub fn ya(input: &str, style: YaStyle) -> Cow<'_, str> {
 /// Truncate runs of a letter to two, strip kashida and trim the result.
 ///
 /// Only letters: `...` is an ellipsis and `!!!` is emphasis, not a repeated
-/// character; digits and whitespace are exempt.
+/// character; digits and whitespace are exempt, and so is the `www` of a URL.
 pub fn repeated_letters(input: &str) -> Cow<'_, str> {
+    outside_addresses(input, collapse_repeats)
+}
+
+fn collapse_repeats(input: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(input.len());
     let mut prev: Option<char> = None;
     let mut run = 0usize;
@@ -746,14 +769,17 @@ fn strip_space_before_closers(chars: Vec<char>) -> Vec<char> {
 }
 
 fn insert_space_before_openers(chars: Vec<char>) -> Vec<char> {
+    // `…/wiki/ایران_(کشور)` is one address; a bracket inside it opens nothing.
+    let inside_address = char_flags(&chars, address_spans);
     let mut out = Vec::with_capacity(chars.len() + 8);
-    for ch in chars {
+    for (i, ch) in chars.into_iter().enumerate() {
         // A run of openers is one bracket pair (`((ب))`), so it opens with one
         // space, not one per character: `( (ب))` would no longer match the text
         // it came from.
         let after_opener = out.last().is_some_and(|c: &char| OPENER_PUNCT.contains(*c));
         if OPENER_PUNCT.contains(ch)
             && !after_opener
+            && !inside_address[i]
             && out.last().is_some_and(|c: &char| !c.is_whitespace())
         {
             out.push(' ');
@@ -763,71 +789,134 @@ fn insert_space_before_openers(chars: Vec<char>) -> Vec<char> {
     out
 }
 
-/// Byte ranges that hold a URL, a path or a file name.
+/// Byte ranges of URLs, email addresses and `@handles`, in order and disjoint.
 ///
-/// `unsplittable_tokens` marks characters; this returns the same spans as byte
-/// offsets, which is what a caller iterating `char_indices` needs.
-pub(crate) fn unsplittable_spans(input: &str) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = input.chars().collect();
-    let flags = unsplittable_tokens(&chars);
-    let mut spans = Vec::new();
-    let mut start = None;
-    let mut offset = 0;
-    for (i, ch) in chars.iter().enumerate() {
-        if flags[i] {
-            start.get_or_insert(offset);
-        } else if let Some(begin) = start.take() {
-            spans.push((begin, offset));
-        }
-        offset += ch.len_utf8();
+/// These use the same scanners as the maskers, so what `mask` would redact is
+/// exactly what normalization leaves intact.
+fn address_spans(input: &str) -> Vec<(usize, usize)> {
+    if !may_hold_address(input) {
+        return Vec::new();
     }
-    if let Some(begin) = start {
-        spans.push((begin, offset));
-    }
-    spans
-}
-
-/// Indices that sit inside a token spacing must not split.
-///
-/// A URL, a path or a file name is one token: splitting `https://rishe.example/docs`
-/// into `https: //rishe. example/docs` gives text no reader or parser accepts. Spacing
-/// belongs between words, so every index of such a token is marked.
-fn unsplittable_tokens(chars: &[char]) -> Vec<bool> {
-    let mut protected = vec![false; chars.len()];
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_whitespace() {
-            i += 1;
+    let mut spans = crate::maskers::email_spans(input);
+    let mut end = 0;
+    for (at, ch) in input.char_indices() {
+        if at < end {
             continue;
         }
-        let start = i;
-        while i < chars.len() && !chars[i].is_whitespace() {
-            i += 1;
-        }
-        let token = &chars[start..i];
-        let has_scheme = token
-            .windows(3)
-            .any(|window| window[0] == ':' && window[1] == '/' && window[2] == '/');
-        let has_www = token.len() >= 4
-            && token[0] == 'w'
-            && token[1] == 'w'
-            && token[2] == 'w'
-            && token[3] == '.';
-        let has_both = token.contains(&':') && token.contains(&'/');
-        if has_scheme || has_www || has_both {
-            for slot in &mut protected[start..i] {
-                *slot = true;
-            }
+        let found = match ch {
+            'h' | 'H' | 'w' | 'W' | 'f' | 'F' => crate::word_tokenizer::url_end(input, at),
+            '@' => handle_end(input, at),
+            _ => None,
+        };
+        if let Some(found) = found {
+            spans.push((at, found));
+            end = found;
         }
     }
-    protected
+    merge_spans(spans)
+}
+
+/// End of the ASCII `@handle` starting at `at`. A Persian mention holds no digit
+/// or letter this crate would rewrite into a different account.
+fn handle_end(input: &str, at: usize) -> Option<usize> {
+    let after_word = input[..at]
+        .chars()
+        .next_back()
+        .is_some_and(char::is_alphanumeric);
+    let body = &input[at + 1..];
+    let len = body
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        .count();
+    let named = body[..len].bytes().any(|b| b.is_ascii_alphabetic());
+    (!after_word && named).then_some(at + 1 + len)
+}
+
+fn may_hold_address(input: &str) -> bool {
+    input.contains([':', '/', '@'])
+        || input
+            .as_bytes()
+            .windows(4)
+            .any(|window| window.eq_ignore_ascii_case(b"www."))
+}
+
+fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// Byte ranges no stage may rewrite or split: the addresses, plus every whole
+/// token that holds a scheme or a path.
+///
+/// Splitting `https://rishe.example/docs` into `https: //rishe. example/docs`
+/// gives text no reader or parser accepts.
+pub(crate) fn unsplittable_spans(input: &str) -> Vec<(usize, usize)> {
+    if !may_hold_address(input) {
+        return Vec::new();
+    }
+    let mut spans = address_spans(input);
+    spans.extend(word_spans(input).into_iter().filter(|&(start, end)| {
+        let token = &input[start..end];
+        // The letter keeps `تاریخ:1402/05/12` a label and a date, not a path.
+        token.contains("://")
+            || (token.contains(':')
+                && token.contains('/')
+                && token.bytes().any(|b| b.is_ascii_alphabetic()))
+    }));
+    merge_spans(spans)
+}
+
+/// Run `stage` on the text around [`unsplittable_spans`], leaving those intact.
+fn outside_addresses(input: &str, stage: impl Fn(&str) -> Cow<'_, str>) -> Cow<'_, str> {
+    let spans = unsplittable_spans(input);
+    if spans.is_empty() {
+        return stage(input);
+    }
+    let mut out = String::with_capacity(input.len() + 8);
+    let mut last = 0;
+    for (start, end) in spans {
+        out.push_str(&stage(&input[last..start]));
+        out.push_str(&input[start..end]);
+        last = end;
+    }
+    out.push_str(&stage(&input[last..]));
+    if out == input {
+        Cow::Borrowed(input)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+/// Mark the characters that `spans_of` covers.
+fn char_flags(chars: &[char], spans_of: fn(&str) -> Vec<(usize, usize)>) -> Vec<bool> {
+    let text: String = chars.iter().collect();
+    let mut spans = spans_of(&text).into_iter().peekable();
+    let mut offset = 0;
+    chars
+        .iter()
+        .map(|ch| {
+            while spans.peek().is_some_and(|&(_, end)| offset >= end) {
+                spans.next();
+            }
+            let inside = spans.peek().is_some_and(|&(start, _)| offset >= start);
+            offset += ch.len_utf8();
+            inside
+        })
+        .collect()
 }
 
 fn insert_space_after_singles(chars: Vec<char>) -> Vec<char> {
     // `3.14`, `12:30` and `v1.0.4` read as one value, so a `.`/`:` between two
     // digits is not a word boundary. Digits on both sides is the whole test: a
     // full stop after a number (`سال ۱۴۰۰.`) still gets its space.
-    let unsplittable = unsplittable_tokens(&chars);
+    let unsplittable = char_flags(&chars, unsplittable_spans);
     let mut out = Vec::with_capacity(chars.len() + 8);
     for (i, ch) in chars.iter().copied().enumerate() {
         out.push(ch);
@@ -844,7 +933,13 @@ fn insert_space_after_singles(chars: Vec<char>) -> Vec<char> {
                     .and_then(|j| chars.get(j).copied())
                     .is_some_and(is_plain_digit)
                     && is_plain_digit(next);
+                // `file.txt` and `rishe.ir` are one token as well.
+                let inside_name = ch == '.'
+                    && next.is_ascii_alphanumeric()
+                    && i > 0
+                    && chars[i - 1].is_ascii_alphanumeric();
                 if !inside_number
+                    && !inside_name
                     && !next.is_whitespace()
                     && next != ZWNJ
                     && !SINGLE_PUNCT.contains(next)

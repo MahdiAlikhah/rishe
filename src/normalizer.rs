@@ -133,18 +133,10 @@ impl Normalizer {
         let mut buf: Option<String> = None;
         let mut last_was_space = false;
         let mut last_was_zwnj = false;
-        // Digits inside a URL are not prose: `?y=1` is an address, and rewriting
-        // it to `?y=۱` produces a URL that no longer resolves. `ungroup_digits`
-        // and the other stages already know a URL is one token; this reuses the
-        // same detector rather than adding a third scanner.
-        let urls = if self.config.unify_digits
-            && input.bytes().any(|b| b.is_ascii_digit())
-            && (input.contains([':', '/'])
-                || input
-                    .as_bytes()
-                    .windows(4)
-                    .any(|w| w.eq_ignore_ascii_case(b"www.")))
-        {
+        // Digits inside an address are not prose: rewriting `?y=1` or
+        // `ali1990@gmail.com` gives an address that no longer works. The stages use
+        // the same detector.
+        let urls = if self.config.unify_digits && input.bytes().any(|b| b.is_ascii_digit()) {
             crate::normalize_ops::unsplittable_spans(input)
         } else {
             Vec::new()
@@ -361,14 +353,11 @@ enum CharAction {
     Skip,
 }
 
-/// Compose `ا` + combining hamza/maddah/subscript-alef into `أ`/`آ`/`إ`.
+/// Compose a letter and its combining hamza or maddah.
+///
+/// Left apart, the mark is dropped as a diacritic and the word loses its hamza.
 /// Returns `None` when there is nothing to compose.
 pub(crate) fn compose_decomposed(input: &str) -> Option<String> {
-    const MARKS: [(char, char); 3] = [
-        ('\u{0653}', '\u{0622}'),
-        ('\u{0654}', '\u{0623}'),
-        ('\u{0655}', '\u{0625}'),
-    ];
     if !input.contains(['\u{0653}', '\u{0654}', '\u{0655}']) {
         return None;
     }
@@ -377,15 +366,20 @@ pub(crate) fn compose_decomposed(input: &str) -> Option<String> {
     let mut chars = input.chars().peekable();
     let mut changed = false;
     while let Some(ch) = chars.next() {
-        if ch == '\u{0627}' {
-            if let Some((_, letter)) = MARKS.iter().find(|(mark, _)| chars.peek() == Some(mark)) {
-                out.push(*letter);
-                chars.next();
-                changed = true;
-                continue;
-            }
+        let composed = match (ch, chars.peek()) {
+            ('\u{0627}', Some('\u{0653}')) => Some('\u{0622}'),
+            ('\u{0627}', Some('\u{0654}')) => Some('\u{0623}'),
+            ('\u{0627}', Some('\u{0655}')) => Some('\u{0625}'),
+            ('\u{0648}', Some('\u{0654}')) => Some('\u{0624}'),
+            // Arabic yeh, alef maksura and Persian yeh all carry it.
+            ('\u{064A}' | '\u{0649}' | '\u{06CC}', Some('\u{0654}')) => Some('\u{0626}'),
+            _ => None,
+        };
+        if composed.is_some() {
+            chars.next();
+            changed = true;
         }
-        out.push(ch);
+        out.push(composed.unwrap_or(ch));
     }
     changed.then_some(out)
 }

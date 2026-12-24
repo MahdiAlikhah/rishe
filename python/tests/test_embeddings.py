@@ -40,6 +40,15 @@ class EmbeddingsTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
+    def test_arabic_letters_find_the_persian_word(self):
+        arabic = "كتاب"
+        self.assertIn("ك", arabic)
+        self.assertTrue(self.embeddings.contains(arabic))
+        self.assertAlmostEqual(self.embeddings.similarity(arabic, "کتاب"), 1.0, places=6)
+        self.assertEqual(
+            self.embeddings.most_similar(arabic, 3), self.embeddings.most_similar("کتاب", 3)
+        )
+
     def test_shape_and_lookup(self):
         self.assertEqual(len(self.embeddings), 6)
         self.assertEqual(self.embeddings.dim, 3)

@@ -44,6 +44,9 @@ impl Conjugation {
         // A separable preverb keeps its place: `بر` + `گشت` negates to `برنگشتم`,
         // and `می`/`نمی` go between preverb and stem.
         let past_body = past.strip_prefix(preverb).unwrap_or(past);
+        // A present stem in `ا` takes a `ی` before its endings: `می‌افزایم`.
+        let glided = present.ends_with('ا').then(|| format!("{present}ی"));
+        let present = glided.as_deref().unwrap_or(present);
         let present_body = present.strip_prefix(preverb).unwrap_or(present);
 
         // No present stem in the source means no present paradigm; emitting the

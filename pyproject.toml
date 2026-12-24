@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "rishe"
 dynamic = ["version"]
-description = "Rishe (ریشه): High-performance Persian NLP engine in Rust — tokenization, SBD, lemmatization, ezafe detection, informal→formal normalization, stemming, spell checking, Jalali date parsing, embeddings"
+description = "Persian (Farsi) NLP with no dependencies: normalization, tokenization, lemmatization, stemming, informal→formal rewriting, spell checking, Jalali dates, POS and NER. Rust core, prebuilt wheels."
 readme = "README.pypi.md"
 license = { text = "MIT OR Apache-2.0" }
 requires-python = ">=3.9"
@@ -39,7 +39,7 @@ rishe = "rishe.cli:main"
 [project.urls]
 Homepage = "https://github.com/MahdiAlikhah/rishe"
 Repository = "https://github.com/MahdiAlikhah/rishe"
-Documentation = "https://docs.rs/rishe"
+Documentation = "https://github.com/MahdiAlikhah/rishe/blob/main/docs/index.md"
 "Bug Tracker" = "https://github.com/MahdiAlikhah/rishe/issues"
 
 [tool.maturin]

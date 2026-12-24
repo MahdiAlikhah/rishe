@@ -37,7 +37,7 @@ splits is the opening — neither baseline is strong on both.
 Exact-span matching is strict (no partial credit, punctuation included), so
 this is a lower bound. Even allowing for that, Shekar's NER is the weakest
 baseline and 4–8× slower than its POS model. This is where the Rishe pack wins
-clearly (94.05 exact-span F1 below).
+(94.05 exact-span F1 below), but read the note on training overlap first.
 
 ## Runtime: tract vs onnxruntime
 
@@ -70,15 +70,22 @@ The numbers below are measured with the released packs.
 |---|---|---|---|---|
 | POS micro F1 | UD-Seraji | **94.89%** | 82.50% | 90.66% |
 | POS micro F1 | UD-PerDT | 96.80% | **97.39%** | 84.90% |
-| NER exact-span F1 | PEYMA test | **94.05%** | 57.14% | N/A |
-| NER entity F1 | PEYMA+Arman mixed | **92.48%** | N/A | N/A |
+| NER exact-span F1 † | PEYMA test | 94.05% | 57.14% | N/A |
+| NER entity F1 † | PEYMA+Arman mixed | 92.48% | N/A | N/A |
 | Ezafe F1 | HomoRich held-out | **94.86%** | N/A | N/A |
 
 - One POS model now leads on Seraji by 12.4 points and is 0.59 behind Shekar on
   PerDT; Hazm is behind on both. The combined model is the better generalist.
-- NER is the decisive win: 94.05 exact-span F1 on PEYMA against Shekar's 57.14,
-  at a fraction of its latency.
+- NER scores 94.05 exact-span F1 on PEYMA against Shekar's 57.14, at a fraction
+  of its latency. The two are not directly comparable; see †.
 - Ezafe reaches 94.86 F1 / 98.55% accuracy on a held-out HomoRich split.
+
+† **These NER scores are not clean held-out results.** The pack was trained on the
+train split of `AliFartout/PEYMA-ARMAN-Mixed`, which repeats much of the test
+data: 2,339 of the 3,296 mixed test sentences (71%) and 251 of the 1,026 PEYMA
+test sentences (24%) appear in it word for word, and another 706 PEYMA sentences
+share a run of at least eight words with it. Read both scores as inflated by this
+overlap.
 
 Full-model runtime, CPU, single thread, after tract prepare (~0.24 s), raw
 tensor input:

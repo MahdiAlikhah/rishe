@@ -292,6 +292,17 @@ class ModelPackTest(unittest.TestCase):
         self.assertTrue(all(label in pack.labels() for _, label in result))
         self.assertTrue(any(label != "O" for _, label in result))
 
+    def test_arabic_letters_get_the_same_tags(self):
+        persian = "علی اکبری در تهران زندگی می کند"
+        arabic = persian.replace("ی", "\u064a").replace("ک", "\u0643")
+        pack = ModelPack(str(PACK_ROOT / "ner"))
+        self.assertEqual(
+            [(token.label, token.start, token.end) for token in pack.tags(arabic)],
+            [(token.label, token.start, token.end) for token in pack.tags(persian)],
+        )
+        # The text comes back as the caller wrote it.
+        self.assertEqual(pack.entities(arabic)[0].text, arabic[:9])
+
     def test_ezafe(self):
         pack = ModelPack(str(PACK_ROOT / "ezafe"))
         self.assertEqual(pack.task, "ezafe")

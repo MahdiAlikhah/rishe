@@ -7,6 +7,7 @@ from rishe import (
     Stemmer,
     TokenSplitter,
     WordTokenizer,
+    mask,
 )
 from rishe.compat import sent_tokenize, word_tokenize
 
@@ -19,6 +20,12 @@ class CompatTest(unittest.TestCase):
             Normalizer(remove_diacritics=True).remove_diacritics("کُجا نِشانِ"),
             "کجا نشان",
         )
+
+    def test_normalizer_keeps_links_and_emails(self):
+        text = "تماس: ali.reza1@example.com یا https://a.com/x?a=1&b=2 یا www.site1.com"
+        normalized = Normalizer().normalize(text)
+        self.assertEqual(normalized, text)
+        self.assertEqual(mask(normalized, ["email", "url"]), "تماس: <EMAIL> یا <URL> یا <URL>")
 
     def test_normalizer_persian_numbers_can_be_off(self):
         self.assertEqual(Normalizer().normalize("123"), "۱۲۳")

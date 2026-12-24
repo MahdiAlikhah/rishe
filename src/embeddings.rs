@@ -1,6 +1,8 @@
+use crate::normalize_ops::fold_arabic_letters;
 use crate::tokenizer::Tokenizer;
 use fst::{Map, MapBuilder};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::File;
@@ -626,21 +628,32 @@ impl Embeddings {
         &self.vectors[start..start + self.dim]
     }
 
+    /// Row number of a word, trying its Persian spelling when the text used the
+    /// Arabic `ي`/`ك`.
+    fn lookup(&self, word: &str) -> Option<u64> {
+        self.index
+            .get(word)
+            .or_else(|| match fold_arabic_letters(word) {
+                Cow::Owned(folded) => self.index.get(folded),
+                Cow::Borrowed(_) => None,
+            })
+    }
+
     /// Whether the word is in the vocabulary.
     pub fn contains(&self, word: &str) -> bool {
-        self.index.contains_key(word)
+        self.lookup(word).is_some()
     }
 
     /// The word's row, or `None` when it is out of vocabulary.
     pub fn vector(&self, word: &str) -> Option<&[f32]> {
-        self.index.get(word).map(|index| self.row(index))
+        self.lookup(word).map(|index| self.row(index))
     }
 
     /// Cosine similarity in `-1..=1`, or `None` when either word is unknown; zero
     /// vectors score `0`.
     pub fn similarity(&self, first: &str, second: &str) -> Option<f32> {
-        let first_index = self.index.get(first)?;
-        let second_index = self.index.get(second)?;
+        let first_index = self.lookup(first)?;
+        let second_index = self.lookup(second)?;
         let first_norm = self.norms[first_index as usize];
         let second_norm = self.norms[second_index as usize];
         if first_norm == 0.0 || second_norm == 0.0 {
@@ -679,7 +692,7 @@ impl Embeddings {
         let mut sum = vec![0.0f64; self.dim];
         let mut count = 0usize;
         for token in Tokenizer::tokenize(text) {
-            let Some(index) = self.index.get(token.text) else {
+            let Some(index) = self.lookup(token.text) else {
                 continue;
             };
             for (slot, &value) in sum.iter_mut().zip(self.row(index)) {
@@ -716,11 +729,11 @@ impl Embeddings {
     pub fn alignment_similarity(&self, first: &str, second: &str) -> f32 {
         let first_ids: Vec<u64> = Tokenizer::tokenize(first)
             .into_iter()
-            .filter_map(|token| self.index.get(token.text))
+            .filter_map(|token| self.lookup(token.text))
             .collect();
         let second_ids: Vec<u64> = Tokenizer::tokenize(second)
             .into_iter()
-            .filter_map(|token| self.index.get(token.text))
+            .filter_map(|token| self.lookup(token.text))
             .collect();
         if first_ids.is_empty() || second_ids.is_empty() {
             return 0.0;
@@ -778,9 +791,10 @@ impl Embeddings {
         if n == 0 {
             return Vec::new();
         }
-        let Some(query_index) = self.index.get(word) else {
+        let Some(query_index) = self.lookup(word) else {
             return Vec::new();
         };
+        let word = self.words[query_index as usize].as_ref();
         let query_norm = self.norms[query_index as usize];
         if query_norm == 0.0 {
             return Vec::new();

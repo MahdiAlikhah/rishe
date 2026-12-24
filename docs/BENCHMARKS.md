@@ -1,6 +1,7 @@
 # Benchmarks: Rishe vs Hazm vs Shekar
 
-Measured on Windows 11, Python 3.13, single thread, hazm 0.12.1, shekar 1.7.0.
+Measured on Windows 11, Python 3.13, single thread, hazm 0.12.1, shekar 1.8.0,
+rishe 1.1.6, 2026-12-24.
 Reproduce with `python scripts/benchmark.py` (downloads the corpora on first run).
 
 ## Method
@@ -38,8 +39,8 @@ Shekar; on PEYMA all three are close.
 
 | dataset | words | identity | Rishe | Hazm | Shekar |
 |---|---|---|---|---|---|
-| UD-Seraji | 16021 | 0.8354 | **0.9557** | 0.9048 | 0.8058 |
-| UD-PerDT | 24131 | 0.7857 | **0.9640** | 0.9009 | 0.8170 |
+| UD-Seraji | 16021 | 0.8354 | **0.9557** | 0.9048 | 0.8037 |
+| UD-PerDT | 24131 | 0.7857 | **0.9642** | 0.9009 | 0.8105 |
 
 Rishe is the best lemmatizer on both sets, ahead of Hazm by ~5.1 points on
 Seraji and ~6.3 on PerDT. Releases 1.0.4–1.0.15 had lost about 1.9 points
@@ -56,7 +57,7 @@ see context. `scripts/accuracy.py` also reports `lemma (sentence)`, which runs
 | dataset | aligned tokens | Rishe |
 |---|---|---|
 | UD-Seraji | 15933 / 16021 (99.5%) | **0.9504** |
-| UD-PerDT | 23838 / 24131 (98.8%) | **0.9535** |
+| UD-PerDT | 23838 / 24131 (98.8%) | **0.9537** |
 
 Read it as a separate number, not as a worse score. UD splits clitics
 (`کشور` + `مان`) where Rishe keeps one token, and `process` normalizes before
@@ -110,38 +111,37 @@ were built, and it is why 0.9320 → 0.9557 and 0.9445 → 0.9640 are trustworth
 
 | task | ms/sentence |
 |---|---|
-| tokenize: Rishe | **0.0041** |
-| tokenize: Hazm | 0.0057 |
-| tokenize: Shekar | 0.0044 |
-| normalize: Rishe | **0.0012** |
-| normalize: Hazm | 0.0958 |
-| normalize: Shekar | 0.1041 |
-| full pipeline: Rishe (normalize + formalize + tokenize + lemmatize + sentences + ezafe) | 0.0163 |
-| batch `process_batch()`: Rishe (12 threads) | 0.0026 |
+| tokenize: Rishe | 0.0043 |
+| tokenize: Hazm | 0.0058 |
+| tokenize: Shekar | 0.0043 |
+| normalize: Rishe | **0.0018** |
+| normalize: Hazm | 0.1019 |
+| normalize: Shekar | 0.1000 |
+| full pipeline: Rishe (normalize + formalize + tokenize + lemmatize + sentences + ezafe) | 0.0292 |
+| batch `process_batch()`: Rishe (12 threads) | 0.0044 |
 
-- Tokenization is close between Rishe and Shekar; both are faster than Hazm.
-- Normalization is where Rishe is clearly faster (~80×).
+- Tokenization is level between Rishe and Shekar; both are faster than Hazm.
+- Normalization is where Rishe is clearly faster (~55×).
 - The full-pipeline row does more work than the competitors' tokenizers, so
-  it is not comparable to them one-to-one. `process_batch()` is ~6× faster than
+  it is not comparable to them one-to-one. `process_batch()` is ~6–7× faster than
   calling the pipeline in a Python loop.
 
 ### Batch throughput
 
 `Pipeline.process_batch()` on the full PerDT test set repeated 20× (29,100 sentences,
-~484k tokens), 12-core machine:
+~477k tokens), 12-core machine:
 
 | threads | tokens/s | sentences/s | speedup |
 |---|---|---|---|
-| 1 | 1.00M | 60k | 1.0× |
-| 2 | 1.88M | 113k | 1.9× |
-| 4 | 3.65M | 219k | 3.6× |
-| 8 | 5.44M | 327k | 5.4× |
-| 12 | 6.49M | 390k | 6.5× |
+| 1 | 0.53M | 32k | 1.0× |
+| 2 | 1.00M | 61k | 1.9× |
+| 4 | 1.95M | 119k | 3.7× |
+| 8 | 2.98M | 182k | 5.6× |
+| 12 | 3.53M | 215k | 6.7× |
 
 Median of 5 runs each. Reproduce with
 `RAYON_NUM_THREADS=<n> python scripts/benchmark.py` (the last line of
-output). Scaling is near-linear to 4 threads (~91% efficiency) and reaches
-6.5× on 12.
+output).
 
 ## Rust engine
 

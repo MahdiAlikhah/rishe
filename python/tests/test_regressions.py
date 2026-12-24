@@ -12,6 +12,67 @@ class CoreRegressionTest(unittest.TestCase):
     def test_arabic_letters_and_digits(self):
         self.assertEqual(self.pipe.normalize("مي‌كنم 2"), "می‌کنم ۲")
 
+    def test_addresses_survive_every_stage(self):
+        # Digits, punctuation, spacing and repeated letters all rewrite prose; an
+        # address they touch no longer works, and `mask` no longer finds it.
+        stages = ["digits", "punctuation", "spacing", "repeated_letters"]
+        for address in (
+            "ali1990@gmail.com",
+            "ali.reza@example.com",
+            "https://a.com/x%20y?a=1&b=2",
+            "www.a1.com/x_2",
+            "WWW.A1.com",
+            "https://fa.wikipedia.org/wiki/ایران_(کشور)",
+            "@ali_1990",
+        ):
+            for text in (address, f"نشانی: {address} است", f"({address})"):
+                with self.subTest(text=text):
+                    self.assertIn(address, self.pipe.normalize(text))
+                    for stage in stages:
+                        self.assertIn(address, self.pipe.normalize(text, [stage]))
+                    self.assertIn(address, self.pipe.normalize(text, stages))
+
+    def test_text_around_an_address_is_still_normalized(self):
+        self.assertEqual(
+            self.pipe.normalize("کد 12 در https://a.com/?y=1 است 34"),
+            "کد ۱۲ در https://a.com/?y=1 است ۳۴",
+        )
+        # A label and a date hold `:` and `/` but no address.
+        self.assertEqual(self.pipe.normalize("تاریخ:1402/05/12"), "تاریخ:۱۴۰۲/۰۵/۱۲")
+        self.assertEqual(self.pipe.normalize("سلام.خوبی", ["spacing"]), "سلام. خوبی")
+
+    def test_a_decomposed_hamza_is_kept(self):
+        # macOS and PDF text store `ئ` and `ؤ` as a letter plus U+0654.
+        self.assertEqual(self.pipe.normalize("مسي\u0654ول"), "مس\u0626ول")
+        self.assertEqual(self.pipe.normalize("مو\u0654من"), "م\u0624من")
+
+    def test_spell_correct_keeps_lexicon_words(self):
+        for text in ("تیم ملی ایرانی در مسابقات علمی", "رهبری اسلامی", "زبان فارسی"):
+            self.assertEqual(self.pipe.spell_correct(text), text)
+        self.assertEqual(self.pipe.spell_correct("سسلام"), "سلام")
+
+    def test_formal_text_is_not_formalized_again(self):
+        for text in (
+            "او هر روز به مدرسه می\u200cرفته است",
+            "کلاست کی تمام می\u200cشود؟",
+            "لباست را بپوش",
+        ):
+            self.assertEqual(self.pipe.process(text).formal_text, text)
+        # The colloquial forms the two rules exist for still convert.
+        self.assertEqual(self.pipe.process("می\u200cکنه").formal_text, "می\u200cکند")
+        self.assertEqual(self.pipe.process("اینجاست").formal_text, "اینجا است")
+
+    def test_present_stems_shared_by_two_verbs(self):
+        for verb, first in (
+            ("خوابید", "می\u200cخوابم"),
+            ("کوبید", "می\u200cکوبم"),
+            ("شتافت", "می\u200cشتابم"),
+            ("افزود", "می\u200cافزایم"),
+            ("پیمود", "می\u200cپیمایم"),
+            ("رفت", "می\u200cروم"),
+        ):
+            self.assertEqual(self.pipe.conjugate(verb)["present"][0], first)
+
     def test_zwnj_stays_one_token(self):
         self.assertEqual(self.pipe.tokenize("کتاب‌ها"), ["کتاب‌ها"])
         self.assertEqual(self.pipe.tokenize("می‌روم"), ["می‌روم"])

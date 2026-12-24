@@ -1,4 +1,5 @@
 use crate::morphology::MorphologyEngine;
+use crate::spell::word_frequency;
 use fst::Map;
 use std::borrow::Cow;
 
@@ -186,6 +187,11 @@ impl ColloquialConverter {
             if base.is_empty() {
                 return None;
             }
+            // `کلاست` is `کلاس` + `ت`, not `کلا` + `است`: when dropping only the
+            // `ت` leaves the commoner word, the `س` belongs to it.
+            if word_frequency(&token[..token.len() - 'ت'.len_utf8()]) > word_frequency(base) {
+                return None;
+            }
             let formal = self.to_formal(base, morph);
             if morph.is_known_noun(&formal) {
                 return Some((formal, "است"));
@@ -231,6 +237,11 @@ impl ColloquialConverter {
                 if let Some(packed) = self.informal_verb_stems.get(cand_stem) {
                     let formal_stem = MorphologyEngine::unpack_lemma(packed, cand_stem);
                     return Some(format!("{}{}{}", formal_prefix, formal_stem, formal_end));
+                }
+                // `می‌رفته` is a past participle; only a present stem takes the
+                // colloquial `ه` for `د` (`می‌کنه`).
+                if colloq_end == "ه" && morph.is_past_stem(cand_stem) {
+                    continue;
                 }
                 if morph.is_known_verb_stem(cand_stem) {
                     return Some(format!("{}{}{}", formal_prefix, cand_stem, formal_end));

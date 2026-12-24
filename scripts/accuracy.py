@@ -15,6 +15,11 @@ separately because it cannot be compared with `lemma`: UD splits clitics
 (`کشور` + `مان`) where Rishe keeps one token, and `process` normalizes first, so
 the two disagree on some tokens for reasons that are not errors.
 
+`spell kept` and `formal kept` measure harm, not skill: the treebanks are edited
+formal text, so `spell_correct` should leave a word alone and `process` should
+return the sentence it was given. A few changes are right (the text does hold
+colloquial words), so neither can reach 1.
+
 `scripts/benchmark.py` compares against Hazm and Shekar; this is the gate.
 """
 
@@ -45,6 +50,10 @@ FLOORS = {
     # not comparable with `lemma`. Raise when a change improves it.
     ("UD-Seraji", "lemma (sentence)"): 0.9503,
     ("UD-PerDT", "lemma (sentence)"): 0.9535,
+    ("UD-Seraji", "spell kept"): 0.99,
+    ("UD-PerDT", "spell kept"): 0.99,
+    ("UD-Seraji", "formal kept"): 0.97,
+    ("UD-PerDT", "formal kept"): 0.98,
 }
 
 
@@ -199,6 +208,10 @@ def main() -> int:
         }
         aligned, matched, total = sentence_lemma(pipe, data)
         scores["lemma (sentence)"] = aligned
+        forms = [pipe.normalize(word) for word, _ in words]
+        scores["spell kept"] = sum(pipe.spell_correct(w) == w for w in forms) / len(forms)
+        texts = [pipe.normalize(text) for text, _, _ in data]
+        scores["formal kept"] = sum(pipe.process(t).formal_text == t for t in texts) / len(texts)
         for metric, score in scores.items():
             floor = FLOORS[(label, metric)]
             mark = "" if score >= floor else f"  BELOW FLOOR {floor:.4f}"
