@@ -1,7 +1,12 @@
+import copy
+import multiprocessing
+import pickle
 import threading
 import time
 import unittest
 
+import rishe
+import rishe.compat
 from rishe import JalaliDate, Pipeline, parse_date
 
 
@@ -388,6 +393,52 @@ class CoreRegressionTest(unittest.TestCase):
         stop.set()
         worker.join(timeout=1.0)
         return ticks / max(idle_rate * duration, 1.0)
+
+
+class PicklingTest(unittest.TestCase):
+    """Results and pipelines cross a process boundary."""
+
+    def test_results_survive_a_round_trip(self):
+        doc = rishe.process("کتاب‌های خوب را خواندم. سلام")
+        again = pickle.loads(pickle.dumps(doc))
+        for field in ("normalized_text", "formal_text", "sentences", "tokens", "lemmas", "ezafe_markers"):
+            self.assertEqual(getattr(again, field), getattr(doc, field))
+        date = rishe.JalaliDate(1402, 5, 12)
+        self.assertEqual(pickle.loads(pickle.dumps(date)), date)
+        self.assertEqual(copy.copy(date), date)
+
+    def test_a_pipeline_keeps_its_switches(self):
+        pipe = pickle.loads(pickle.dumps(rishe.Pipeline(unify_digits=False)))
+        self.assertEqual(pipe.normalize("كتاب 12"), "کتاب 12")
+
+    def test_worker_processes(self):
+        normalizer = rishe.compat.Normalizer()
+        with multiprocessing.get_context("spawn").Pool(1) as pool:
+            self.assertEqual(pool.map(normalizer.normalize, ["كتاب"]), ["کتاب"])
+            self.assertEqual(pool.map(rishe.process, ["كتاب"])[0].tokens, ["کتاب"])
+
+
+class LemmaAndMaskTest(unittest.TestCase):
+    def test_common_words_are_not_read_as_rare_verbs(self):
+        for word, lemma in {
+            "کاری": "کار", "روزی": "روز", "کارم": "کار", "کنی": "کرد",
+            "نماند": "ماند", "نکند": "کرد", "کند": "کرد", "می‌خوابم": "خوابید",
+            "می‌کشد": "کشید", "بریزم": "ریخت", "بایستم": "ایستاد", "باید": "بایست",
+            "بگو": "گفت", "بیا": "آمد", "بوس": "بوس", "نکرده": "کرد",
+            "نیامده": "آمد", "نامه": "نامه", "برگشتم": "برگشت",
+            "خانه‌مان": "خانه", "چشمان": "چشم", "مردگان": "مرده",
+        }.items():
+            self.assertEqual(rishe.lemmatize(word), lemma, word)
+        self.assertEqual(rishe.stem("است"), "است")
+
+    def test_masking_neither_leaks_nor_eats(self):
+        for text, masked in {
+            "لینکhttps://a.com/x خوب": "لینک<URL> خوب",
+            "لینک https://a.com/x،بعد متن": "لینک <URL>بعد متن",
+            '<a href="https://a.com">کتاب</a> خوب': "کتاب  خوب",
+            "می&zwnj;روم": "می‌روم",
+        }.items():
+            self.assertEqual(rishe.mask(text), masked, text)
 
 
 if __name__ == "__main__":

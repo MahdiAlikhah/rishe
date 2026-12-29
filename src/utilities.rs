@@ -303,15 +303,21 @@ pub(crate) fn for_each_word_match(
         let Some(found) = matcher.find(aho_corasick::Input::new(text).range(pos..)) else {
             break;
         };
-        if word_boundary(text, found.start(), found.end()) {
-            visit(found.start(), found.end(), found.pattern().as_usize());
-            pos = found.end();
+        // The longest entry may run into the next word (`سکسی باش` in `سکسی باشد`)
+        // while a shorter one at the same start is a whole word, so shrink the
+        // window until one fits or none starts here.
+        let start = found.start();
+        let mut candidate = Some(found);
+        while let Some(m) = candidate.filter(|m| !word_boundary(text, start, m.end())) {
+            candidate = matcher
+                .find(aho_corasick::Input::new(text).range(start..m.end() - 1))
+                .filter(|shorter| shorter.start() == start);
+        }
+        if let Some(m) = candidate {
+            visit(start, m.end(), m.pattern().as_usize());
+            pos = m.end();
         } else {
-            pos = found.start()
-                + text[found.start()..]
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8);
+            pos = start + text[start..].chars().next().map_or(1, char::len_utf8);
         }
     }
 }

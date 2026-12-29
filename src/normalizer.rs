@@ -68,7 +68,7 @@ fn flatten_ezafe<'a>(input: &'a str) -> Cow<'a, str> {
 
 /// Character-level Persian normalizer.
 pub struct Normalizer {
-    config: NormalizerConfig,
+    pub(crate) config: NormalizerConfig,
     affix_matcher: AhoCorasick,
     affix_replacements: Vec<&'static str>,
 }

@@ -1,5 +1,7 @@
 use crate::colloquial::is_clitic_key;
-use crate::morphology::{MorphologyEngine, ATTACHED_NOUN_SUFFIXES, ZWNJ_NOUN_SUFFIXES};
+use crate::morphology::{
+    copula_lemma, MorphologyEngine, ATTACHED_NOUN_SUFFIXES, ZWNJ_NOUN_SUFFIXES,
+};
 use std::borrow::Cow;
 
 /// Noun-suffix stripper that falls back to lemmatization.
@@ -11,7 +13,8 @@ impl Stemmer {
         // A word that lemmatizes to a known verb is a verb form, not a noun plus a
         // suffix: `کردیم` is `کردن` in the 1pl, not the noun `کردی` plus `م`.
         let lemma = morph.lemmatize(word);
-        if morph.is_past_stem(&lemma) {
+        // The copula too: `است` is its own lemma, not `اس` + `ت`.
+        if morph.is_past_stem(&lemma) || copula_lemma(word).is_some() {
             return lemma;
         }
 

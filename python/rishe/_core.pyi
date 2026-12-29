@@ -81,6 +81,15 @@ class JalaliDate:
 
 class TaggedToken:
     """One tagged span from a model: text, tag and character offsets."""
+    def __init__(
+        self,
+        text: str,
+        tag: str,
+        start: int,
+        end: int,
+    ) -> None:
+        """Build one from its fields, in order; the pipeline normally does this."""
+        ...
     @property
     def text(self) -> str:
         """Text of the span."""
@@ -104,6 +113,15 @@ class TaggedToken:
 
 class Entity:
     """One named entity: its text, label and character offsets."""
+    def __init__(
+        self,
+        text: str,
+        label: str,
+        start: int,
+        end: int,
+    ) -> None:
+        """Build one from its fields, in order; the pipeline normally does this."""
+        ...
     @property
     def text(self) -> str:
         """Text of the entity, with words joined by single spaces."""
@@ -123,6 +141,16 @@ class Entity:
 
 class Dependency:
     """One dependency arc: the word, its head and the relation."""
+    def __init__(
+        self,
+        text: str,
+        head: Optional[int],
+        relation: str,
+        start: int,
+        end: int,
+    ) -> None:
+        """Build one from its fields, in order; the pipeline normally does this."""
+        ...
     @property
     def text(self) -> str:
         """Text of the dependent word."""
@@ -294,6 +322,17 @@ class Embeddings:
 
 class ProcessedDoc:
     """The result of processing one text through the pipeline."""
+    def __init__(
+        self,
+        normalized_text: str,
+        formal_text: str,
+        sentences: List[str],
+        tokens: List[str],
+        lemmas: List[str],
+        ezafe_markers: List[bool],
+    ) -> None:
+        """Build one from its fields, in order; the pipeline normally does this."""
+        ...
     @property
     def normalized_text(self) -> str:
         """Normalized text the tokens were produced from."""

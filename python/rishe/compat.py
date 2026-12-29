@@ -38,7 +38,15 @@ _ADDRESS = re.compile(
 )
 
 
-class Normalizer:
+class _Shared:
+    """Looks the shared pipeline up on use, so instances pickle without it."""
+
+    @property
+    def _pipe(self):
+        return _pipe()
+
+
+class Normalizer(_Shared):
     """Normalizer with the classic option flags, backed by Rishe's operators."""
 
     def __init__(
@@ -69,7 +77,6 @@ class Normalizer:
                 "correct_spacing also separates 'می' from the verb; pass "
                 "correct_spacing=False or use rishe.normalize(text, stages=[...])"
             )
-        self._pipe = _pipe()
 
     def normalize(self, text: str) -> str:
         # Build the stage list from the flags first. Running the default pipeline
@@ -158,7 +165,7 @@ class Normalizer:
         return joined.split()
 
 
-class WordTokenizer:
+class WordTokenizer(_Shared):
     """Word tokenizer with the classic option names."""
 
     def __init__(
@@ -187,7 +194,6 @@ class WordTokenizer:
         self.replace_emails = replace_emails
         self.replace_numbers = replace_numbers
         self.replace_hashtags = replace_hashtags
-        self._pipe = _pipe()
 
     def tokenize(self, text: str) -> List[str]:
         # The classic helper normalizes before tokenizing; keep that here so the
@@ -208,10 +214,7 @@ class WordTokenizer:
         return self.tokenize(text)
 
 
-class SentenceTokenizer:
-    def __init__(self) -> None:
-        self._pipe = _pipe()
-
+class SentenceTokenizer(_Shared):
     def tokenize(self, text: str) -> List[str]:
         return self._pipe.sent_tokenize(text)
 
@@ -219,7 +222,7 @@ class SentenceTokenizer:
         return self.tokenize(text)
 
 
-class Lemmatizer:
+class Lemmatizer(_Shared):
     def __init__(
         self,
         words_file: Optional[str] = None,
@@ -232,7 +235,6 @@ class Lemmatizer:
                 "are not supported."
             )
         self._joined_verb_parts = joined_verb_parts
-        self._pipe = _pipe()
 
     def lemmatize(self, word: str, pos: str = "") -> str:
         # `pos` selects the lemma space: a verb tag goes through the verb table,
@@ -248,22 +250,18 @@ class Lemmatizer:
         return lemma
 
 
-class Stemmer:
+class Stemmer(_Shared):
     def __init__(self, words_file: Optional[str] = None) -> None:
         if words_file is not None:
             raise NotImplementedError(
                 "Rishe compiles its lexicons in; custom words_file is not supported."
             )
-        self._pipe = _pipe()
 
     def stem(self, word: str) -> str:
         return self._pipe.stem(word)
 
 
-class TokenSplitter:
-    def __init__(self) -> None:
-        self._pipe = _pipe()
-
+class TokenSplitter(_Shared):
     def split_token_words(self, token: str) -> List[Tuple[str, ...]]:
         # One tuple of the parts when the token splits, and an empty list when it
         # does not — the classic shape. `split_token` returns the token itself in

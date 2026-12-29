@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Magic prefix of the compact binary embedding format.
 const MAGIC: &[u8; 4] = b"RVEC";
@@ -277,8 +277,11 @@ fn f32_to_f16(value: f32) -> u16 {
 /// row-major `f32` buffer, so lookups are O(word length) and the model is shared
 /// read-only across threads. Binary files are decoded to `f32` on load; storing
 /// them in `f16` only shrinks the file on disk.
-#[cfg_attr(feature = "python", pyo3::pyclass(frozen))]
+#[cfg_attr(feature = "python", pyo3::pyclass(frozen, module = "rishe._core"))]
 pub struct Embeddings {
+    /// Absolute path the vectors were loaded from; pickling stores this, not them.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) path: PathBuf,
     dim: usize,
     vectors: Vec<f32>,
     norms: Vec<f32>,
@@ -297,15 +300,15 @@ impl Embeddings {
         let read = file
             .read(&mut magic)
             .map_err(|error| format!("read error: {error}"))?;
-        if read == 4 && &magic == MAGIC {
-            file.rewind()
-                .map_err(|error| format!("read error: {error}"))?;
+        file.rewind()
+            .map_err(|error| format!("read error: {error}"))?;
+        let mut loaded = if read == 4 && &magic == MAGIC {
             Self::load_binary(file)
         } else {
-            file.rewind()
-                .map_err(|error| format!("read error: {error}"))?;
             Self::load_text(file)
-        }
+        }?;
+        loaded.path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        Ok(loaded)
     }
 
     /// Write this model as a compact binary `.rvec` file in the given storage
@@ -470,6 +473,7 @@ impl Embeddings {
         let norms = row_norms(&vectors, dim)?;
 
         Ok(Self {
+            path: PathBuf::new(),
             dim,
             vectors,
             norms,
@@ -598,6 +602,7 @@ impl Embeddings {
         let norms = row_norms(&vectors, dim)?;
 
         Ok(Self {
+            path: PathBuf::new(),
             dim,
             vectors,
             norms,

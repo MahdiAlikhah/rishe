@@ -81,7 +81,10 @@ use token_splitter::TokenSplitter;
 use tokenizer::{TokenKind, Tokenizer};
 
 /// Result of one pipeline pass; every vector is aligned with `tokens` except `sentences`.
-#[cfg_attr(feature = "python", pyo3::pyclass(frozen, get_all))]
+#[cfg_attr(
+    feature = "python",
+    pyo3::pyclass(frozen, get_all, module = "rishe._core")
+)]
 #[derive(Debug, Clone)]
 pub struct ProcessedDoc {
     /// Input after normalization, or the input unchanged when normalization is off.
@@ -172,7 +175,7 @@ impl ProcessOptions {
 }
 
 /// Reusable pipeline; build once and share, since model packs are loaded per instance.
-#[cfg_attr(feature = "python", pyo3::pyclass(frozen))]
+#[cfg_attr(feature = "python", pyo3::pyclass(frozen, module = "rishe._core"))]
 pub struct Pipeline {
     normalizer: Normalizer,
     morphology: MorphologyEngine,
@@ -765,6 +768,56 @@ mod py_bindings {
         fn __repr__(&self) -> String {
             format!("JalaliDate({}, {}, {})", self.year, self.month, self.day)
         }
+
+        fn __getnewargs__(&self) -> (i32, u8, u8) {
+            (self.year, self.month, self.day)
+        }
+    }
+
+    // Results are plain data: the constructor takes the fields in order and
+    // `__getnewargs__` hands them back, which is all that `pickle` and `copy` need.
+    #[pymethods]
+    impl ProcessedDoc {
+        #[new]
+        fn py_new(
+            normalized_text: String,
+            formal_text: String,
+            sentences: Vec<String>,
+            tokens: Vec<String>,
+            lemmas: Vec<String>,
+            ezafe_markers: Vec<bool>,
+        ) -> Self {
+            Self {
+                normalized_text,
+                formal_text,
+                sentences,
+                tokens,
+                lemmas,
+                ezafe_markers,
+            }
+        }
+
+        #[allow(clippy::type_complexity)]
+        fn __getnewargs__(
+            &self,
+        ) -> (
+            String,
+            String,
+            Vec<String>,
+            Vec<String>,
+            Vec<String>,
+            Vec<bool>,
+        ) {
+            let doc = self.clone();
+            (
+                doc.normalized_text,
+                doc.formal_text,
+                doc.sentences,
+                doc.tokens,
+                doc.lemmas,
+                doc.ezafe_markers,
+            )
+        }
     }
 
     #[pymethods]
@@ -828,6 +881,37 @@ mod py_bindings {
                 }
                 Ok(pipe)
             })
+        }
+
+        /// The constructor arguments, so a worker process rebuilds the pipeline and
+        /// loads its packs from the same paths.
+        #[allow(clippy::type_complexity)]
+        fn __getnewargs__(
+            &self,
+        ) -> (
+            bool,
+            bool,
+            bool,
+            Option<PathBuf>,
+            Option<PathBuf>,
+            Option<PathBuf>,
+            Option<PathBuf>,
+        ) {
+            let config = &self.normalizer.config;
+            #[cfg(feature = "models")]
+            let [pos, ner, ezafe, depparse] = [&self.pos, &self.ner, &self.ezafe, &self.depparse]
+                .map(|pack| pack.as_ref().map(|pack| pack.path.clone()));
+            #[cfg(not(feature = "models"))]
+            let [pos, ner, ezafe, depparse] = [None, None, None, None];
+            (
+                config.unify_digits,
+                config.strip_diacritics,
+                config.fix_zwnj,
+                pos,
+                ner,
+                ezafe,
+                depparse,
+            )
         }
 
         /// Python `pos`: releases the GIL and maps errors to `ValueError`.
@@ -1317,6 +1401,10 @@ mod py_bindings {
             self.len()
         }
 
+        fn __getnewargs__(&self) -> (PathBuf,) {
+            (self.path.clone(),)
+        }
+
         #[getter(dim)]
         fn py_dim(&self) -> usize {
             self.dim()
@@ -1390,6 +1478,20 @@ mod py_bindings {
     #[cfg(feature = "models")]
     #[pymethods]
     impl models::TaggedToken {
+        #[new]
+        fn py_new(text: String, tag: String, start: usize, end: usize) -> Self {
+            Self {
+                text,
+                tag,
+                start,
+                end,
+            }
+        }
+
+        fn __getnewargs__(&self) -> (&str, &str, usize, usize) {
+            (&self.text, &self.tag, self.start, self.end)
+        }
+
         #[getter(label)]
         fn py_label(&self) -> &str {
             &self.tag
@@ -1398,7 +1500,47 @@ mod py_bindings {
 
     #[cfg(feature = "models")]
     #[pymethods]
+    impl models::Entity {
+        #[new]
+        fn py_new(text: String, label: String, start: usize, end: usize) -> Self {
+            Self {
+                text,
+                label,
+                start,
+                end,
+            }
+        }
+
+        fn __getnewargs__(&self) -> (&str, &str, usize, usize) {
+            (&self.text, &self.label, self.start, self.end)
+        }
+    }
+
+    #[cfg(feature = "models")]
+    #[pymethods]
     impl models::Dependency {
+        #[new]
+        #[pyo3(signature = (text, head, relation, start, end))]
+        fn py_new(
+            text: String,
+            head: Option<usize>,
+            relation: String,
+            start: usize,
+            end: usize,
+        ) -> Self {
+            Self {
+                text,
+                head,
+                relation,
+                start,
+                end,
+            }
+        }
+
+        fn __getnewargs__(&self) -> (&str, Option<usize>, &str, usize, usize) {
+            (&self.text, self.head, &self.relation, self.start, self.end)
+        }
+
         #[getter(label)]
         fn py_label(&self) -> &str {
             &self.relation
@@ -1426,6 +1568,10 @@ mod py_bindings {
             }
             py.allow_threads(|| Self::load_task(path, task))
                 .map_err(pyo3::exceptions::PyValueError::new_err)
+        }
+
+        fn __getnewargs__(&self) -> (PathBuf, &str) {
+            (self.path.clone(), self.task())
         }
 
         /// Python `tags_from_words`: tags for pre-tokenized words.

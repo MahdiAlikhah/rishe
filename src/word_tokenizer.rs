@@ -106,7 +106,9 @@ fn replace_emails(text: &str) -> String {
 const URL_PREFIXES: [&str; 4] = ["https://", "http://", "ftp://", "www."];
 
 /// Punctuation that ends the sentence rather than the URL.
-pub(crate) const URL_TRAILING: [char; 8] = [')', '،', '.', '»', ',', ';', '!', '?'];
+pub(crate) const URL_TRAILING: [char; 14] = [
+    ')', '،', '.', '»', ',', ';', '!', '?', '؟', '؛', ':', '\'', ']', '}',
+];
 
 /// The end byte index of the URL starting at `start`, or `None` when no URL
 /// starts there.
@@ -126,18 +128,33 @@ pub(crate) fn url_end(text: &str, start: usize) -> Option<usize> {
                 .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
         })
         .map(|prefix| prefix.len())?;
-    // A URL does not start inside a word.
-    if start > 0
-        && text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric)
-    {
+    // A URL does not start inside a Latin word (`abchttps://`). A Persian letter
+    // before it is a missing space (`لینکhttps://a.com`), and the link must not leak.
+    if start > 0 && text.as_bytes()[start - 1].is_ascii_alphanumeric() {
         return None;
     }
     let mut end = text.len();
+    let mut open_parens = 0_usize;
     for (offset, ch) in rest.char_indices() {
-        if ch.is_whitespace() {
+        // Besides whitespace, a link ends at the quote or bracket that encloses it
+        // (`href="…"`, `[متن](…)`), and at Persian punctuation typed right after it
+        // (`a.com/x،بعد`). After a Persian letter that mark can be part of the path
+        // (`/wiki/تهران،_ایران`).
+        let ends = match ch {
+            '"' | '<' | '>' => true,
+            '،' | '؛' | '؟' => rest[..offset].ends_with(|last: char| last.is_ascii()),
+            '(' => {
+                open_parens += 1;
+                false
+            }
+            ')' if open_parens == 0 => true,
+            ')' => {
+                open_parens -= 1;
+                false
+            }
+            _ => ch.is_whitespace(),
+        };
+        if ends {
             end = start + offset;
             break;
         }

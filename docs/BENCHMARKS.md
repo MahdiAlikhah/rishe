@@ -1,7 +1,7 @@
 # Benchmarks: Rishe vs Hazm vs Shekar
 
 Measured on Windows 11, Python 3.13, single thread, hazm 0.12.1, shekar 1.8.0,
-rishe 1.1.6, 2026-12-24.
+rishe 1.1.6, 2026-12-24. Rishe's lemma scores are from 1.1.7.
 Reproduce with `python scripts/benchmark.py` (downloads the corpora on first run).
 
 ## Method
@@ -39,8 +39,8 @@ Shekar; on PEYMA all three are close.
 
 | dataset | words | identity | Rishe | Hazm | Shekar |
 |---|---|---|---|---|---|
-| UD-Seraji | 16021 | 0.8354 | **0.9557** | 0.9048 | 0.8037 |
-| UD-PerDT | 24131 | 0.7857 | **0.9642** | 0.9009 | 0.8105 |
+| UD-Seraji | 16021 | 0.8354 | **0.9582** | 0.9048 | 0.8037 |
+| UD-PerDT | 24131 | 0.7857 | **0.9696** | 0.9009 | 0.8105 |
 
 Rishe is the best lemmatizer on both sets, ahead of Hazm by ~5.1 points on
 Seraji and ~6.3 on PerDT. Releases 1.0.4–1.0.15 had lost about 1.9 points
@@ -56,8 +56,8 @@ see context. `scripts/accuracy.py` also reports `lemma (sentence)`, which runs
 
 | dataset | aligned tokens | Rishe |
 |---|---|---|
-| UD-Seraji | 15933 / 16021 (99.5%) | **0.9504** |
-| UD-PerDT | 23838 / 24131 (98.8%) | **0.9537** |
+| UD-Seraji | 15933 / 16021 (99.5%) | **0.9532** |
+| UD-PerDT | 23838 / 24131 (98.8%) | **0.9593** |
 
 Read it as a separate number, not as a worse score. UD splits clitics
 (`کشور` + `مان`) where Rishe keeps one token, and `process` normalizes before
@@ -72,6 +72,7 @@ that a context-aware change would be visible; today it would not move.
 
 ### What the remaining error is made of
 
+This breakdown was measured on 1.1.6; 1.1.7 fixed 171 of these errors.
 The 1,579 lemma errors across both sets (710 Seraji, 869 PerDT) split into three
 classes. Two of them cannot be reached by a rule, which is why the rules-based
 number stops where it does.
@@ -79,7 +80,7 @@ number stops where it does.
 | class | errors | what it is |
 |---|---|---|
 | treebank disagreement | 624 | the same spelling has different gold lemmas, with no reading above 90% |
-| needs part of speech | 122 | `کند` "slow" vs `کند` "does"; both are real words |
+| needs part of speech | 122 | `رود` "river" vs `رود` "goes"; both are real words |
 | long-tail morphology | 833 | compound verbs, rare inflection, no shared cause |
 
 The disagreement class is the largest and is not recoverable. Seraji labels `شد`
@@ -106,6 +107,7 @@ What was measured and rejected, so it is not re-derived:
 The bar for reopening: derive from UD **train**, require both treebanks to agree,
 apply once, measure once. That is how the 499 lemma pairs in `data/nouns.tsv`
 were built, and it is why 0.9320 → 0.9557 and 0.9445 → 0.9640 are trustworthy.
+The 1.1.7 verb rules were tuned the same way and measured 0.9582 and 0.9696.
 
 ## Speed (ms per sentence, 1000 PerDT sentences)
 

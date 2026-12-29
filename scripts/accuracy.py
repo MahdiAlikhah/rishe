@@ -41,15 +41,15 @@ SETS = {
 }
 FLOORS = {
     ("UD-Seraji", "token F1"): 1.0,
-    ("UD-Seraji", "lemma"): 0.9556,
+    ("UD-Seraji", "lemma"): 0.9581,
     ("UD-PerDT", "token F1"): 0.9988,
-    ("UD-PerDT", "lemma"): 0.9639,
+    ("UD-PerDT", "lemma"): 0.9695,
     ("UD-Seraji", "sent F1"): 0.9853,
     ("UD-PerDT", "sent F1"): 0.9978,
     # Measured on aligned tokens only; see the module docstring for why this is
     # not comparable with `lemma`. Raise when a change improves it.
-    ("UD-Seraji", "lemma (sentence)"): 0.9503,
-    ("UD-PerDT", "lemma (sentence)"): 0.9535,
+    ("UD-Seraji", "lemma (sentence)"): 0.9531,
+    ("UD-PerDT", "lemma (sentence)"): 0.9592,
     ("UD-Seraji", "spell kept"): 0.99,
     ("UD-PerDT", "spell kept"): 0.99,
     ("UD-Seraji", "formal kept"): 0.97,

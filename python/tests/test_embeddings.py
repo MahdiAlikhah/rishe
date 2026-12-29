@@ -1,4 +1,5 @@
 import os
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +36,11 @@ class EmbeddingsTest(unittest.TestCase):
         cls.path = Path(cls.directory.name) / "tiny.vec"
         cls.path.write_text(TINY, encoding="utf-8")
         cls.embeddings = Embeddings(str(cls.path))
+
+    def test_pickles_as_its_path(self):
+        data = pickle.dumps(self.embeddings)
+        self.assertLess(len(data), 1000)
+        self.assertEqual(pickle.loads(data).vector("کتاب"), self.embeddings.vector("کتاب"))
 
     @classmethod
     def tearDownClass(cls):

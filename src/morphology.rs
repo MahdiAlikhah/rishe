@@ -15,7 +15,7 @@ pub(crate) const ZWNJ: &str = "\u{200C}";
 /// every person of `هست` and `نیست` is `هست`. Mapping them to `بود` cost 1.3
 /// points of UD lemma accuracy. `هستی` is the noun "existence" and is handled in
 /// [`convention_lemma`]; every other person, including `نیستی`, is the copula.
-fn copula_lemma(token: &str) -> Option<&'static str> {
+pub(crate) fn copula_lemma(token: &str) -> Option<&'static str> {
     if token == "است" {
         return Some("است");
     }
@@ -56,6 +56,17 @@ fn convention_lemma(token: &str) -> Option<&'static str> {
         // `هست`, PerDT says `هستی`, neither says `بود`. The verb table would
         // otherwise read `هست` + `ی` as a person of `بود`.
         "هستی" => "هستی",
+        // Also the past stem of `کندن`, but `کن` + `د` in 962 of the 967 UD train
+        // tokens where the two readings differ.
+        "کند" => "کرد",
+        // Imperatives whose stem the noun table lists.
+        "کن" => "کرد",
+        "باش" => "بود",
+        "بیا" => "آمد",
+        // `ب` + `ایست` + person; the modal `بایست` has no person endings.
+        "بایستم" | "بایستد" | "بایستیم" | "بایستید" | "بایستند" => {
+            "ایستاد"
+        }
         _ => return None,
     })
 }
@@ -95,6 +106,9 @@ pub(crate) const ZWNJ_NOUN_SUFFIXES: &[&str] = &[
     "\u{200C}هایی",
     "\u{200C}های",
     "\u{200C}ها",
+    "\u{200C}مان",
+    "\u{200C}تان",
+    "\u{200C}شان",
     "\u{200C}ترین",
     "\u{200C}تر",
     "\u{200C}ام",
@@ -284,6 +298,10 @@ const PREFERRED_PRESENT: &[(&str, &str)] = &[
     ("توانست", "توان"),
     // A key holds one lemma, so a stem two verbs share is lost to one of them
     // (`خواب` -> `خفت`). These pairs are the source's own, restored.
+    ("کشت", "کش"),
+    ("خفت", "خواب"),
+    ("برشت", "بریز"),
+    ("ریخت", "ریز"),
     ("آژند", "آژن"),
     ("آژندید", "آژن"),
     ("آغوشید", "آغوش"),
@@ -356,6 +374,8 @@ pub struct MorphologyEngine {
     noun_lexicon: Map<&'static [u8]>,
     verb_stems: Map<&'static [u8]>,
     verb_roots: HashMap<String, VerbRoots>,
+    /// The entries of `verb_roots` with a separable preverb, sorted by past stem.
+    preverb_roots: Vec<VerbRoots>,
 }
 
 impl MorphologyEngine {
@@ -364,10 +384,17 @@ impl MorphologyEngine {
         let noun_lexicon = Map::new(NOUNS_FST_BYTES).expect("Corrupted nouns.fst");
         let verb_stems = Map::new(VERBS_FST_BYTES).expect("Corrupted verbs.fst");
         let verb_roots = Self::build_verb_roots(&verb_stems);
+        let mut preverb_roots: Vec<VerbRoots> = verb_roots
+            .values()
+            .filter(|roots| !roots.preverb.is_empty())
+            .cloned()
+            .collect();
+        preverb_roots.sort_by(|a, b| a.past.cmp(&b.past));
         Self {
             noun_lexicon,
             verb_stems,
             verb_roots,
+            preverb_roots,
         }
     }
 
@@ -516,6 +543,9 @@ impl MorphologyEngine {
 
     /// The entry whose present stem is `prefix + body-without-a-person-ending`.
     fn preverb_stem_roots(&self, prefix: &str, body: &str) -> Option<&VerbRoots> {
+        if !prefix.is_empty() && !self.preverb_roots.iter().any(|r| r.preverb == prefix) {
+            return None;
+        }
         let present = crate::conjugation::PRESENT_ENDINGS.map(|ending| (ending, false));
         let past = crate::conjugation::PAST_ENDINGS.map(|ending| (ending, true));
         for (ending, is_past) in present.into_iter().chain(past) {
@@ -525,11 +555,17 @@ impl MorphologyEngine {
             if stem_body.is_empty() {
                 continue;
             }
-            let wanted = format!("{prefix}{stem_body}");
-            let found = self.verb_roots.values().find(|roots| {
+            let matches = |roots: &&VerbRoots| {
                 let stem = if is_past { &roots.past } else { &roots.present };
-                *stem == wanted && roots.preverb == prefix
-            });
+                roots.preverb == prefix && stem.strip_prefix(prefix) == Some(stem_body)
+            };
+            // Few verbs have a preverb, and this runs for every word that starts
+            // like one, so do not scan the whole table for them.
+            let found = if prefix.is_empty() {
+                self.verb_roots.values().find(matches)
+            } else {
+                self.preverb_roots.iter().find(matches)
+            };
             if found.is_some() {
                 return found;
             }
@@ -701,6 +737,13 @@ impl MorphologyEngine {
         let glided = self.glided_verb_lemma(token);
         if !participle && glided.is_none() {
             if let Some(packed) = self.noun_lexicon.get(token) {
+                // The table also lists verb forms as their own lemma (`نکرده`,
+                // `بگو`, `برگشتم`).
+                if packed & FLAG_IDENTITY != 0 {
+                    if let Some(verb_lemma) = self.listed_verb_form(token) {
+                        return Cow::Borrowed(verb_lemma);
+                    }
+                }
                 return Self::unpack_lemma(packed, token);
             }
         }
@@ -709,6 +752,20 @@ impl MorphologyEngine {
         // بودم/بودند/نوشت are verbs, not ب/ن-prefixed forms.
         if let Some(verb_lemma) = glided {
             return Cow::Borrowed(verb_lemma);
+        }
+        // `نماند` is `ن` + `ماند`, not `نما` + `ند`: a whole past stem beats a stem
+        // plus an ending, unless the token is itself a stem (`نمود`).
+        if !self.is_known_verb_stem(token) {
+            if let Some(verb_lemma) = token
+                .strip_prefix('ن')
+                .filter(|stem| self.is_past_stem(stem))
+                .and_then(|stem| self.match_verb_lemma(stem))
+            {
+                return Cow::Borrowed(verb_lemma);
+            }
+        }
+        if let Some(noun) = self.noun_with_clitic(token) {
+            return noun;
         }
         if let Some(verb_lemma) = self.match_verb_lemma(token) {
             return Cow::Borrowed(verb_lemma);
@@ -734,7 +791,10 @@ impl MorphologyEngine {
             return Cow::Owned(roots.past.clone());
         }
 
-        // 5. Fallback: Strip attached suffixes ONLY when the surface word wasn't in noun_lexicon
+        // 5. Fallback: Strip attached suffixes ONLY when the surface word wasn't in noun_lexicon.
+        // Several suffixes can fit (`چشمان` is `چش` + `مان` or `چشم` + `ان`), so
+        // the most frequent stem wins and the longer suffix breaks a tie.
+        let mut best: Option<(u64, &'a str, u64)> = None;
         for suffix in ATTACHED_NOUN_SUFFIXES {
             if let Some(stem) = token.strip_suffix(suffix) {
                 // A clitic key is not a noun stem: `بهمین` is not `بهم` + `ین`.
@@ -746,10 +806,16 @@ impl MorphologyEngine {
                         }
                     }
                     if let Some(packed) = self.noun_lexicon.get(stem) {
-                        return Self::unpack_lemma(packed, stem);
+                        let frequency = crate::spell::word_frequency(stem);
+                        if best.is_none_or(|(most, ..)| frequency > most) {
+                            best = Some((frequency, stem, packed));
+                        }
                     }
                 }
             }
+        }
+        if let Some((_, stem, packed)) = best {
+            return Self::unpack_lemma(packed, stem);
         }
 
         // 6. Ezafe hamza: همهٔ -> همه, حوزهٔ -> حوزه
@@ -760,6 +826,60 @@ impl MorphologyEngine {
         }
 
         Cow::Borrowed(token)
+    }
+
+    /// The verb a noun-table word is a form of: an imperative (`بگو`), a negative
+    /// participle (`نکرده`, `نیامده`) or a form with a preverb (`برگشتم`).
+    fn listed_verb_form(&self, token: &str) -> Option<&'static str> {
+        // An archaic verb does not count: `بوس` is not a form of `وشتن`.
+        let lemma_of = |stem: &str| {
+            self.verb_stems
+                .get(stem)
+                .and_then(lemma_from_blob)
+                .filter(|lemma| infinitive_frequency(lemma) > 0)
+        };
+        if let Some(stem) = token.strip_prefix('ن').and_then(|t| t.strip_suffix('ه')) {
+            let glided = stem.strip_prefix("یا").map(|rest| format!("آ{rest}"));
+            for past in [Some(stem), glided.as_deref()].into_iter().flatten() {
+                if self.is_past_stem(past) {
+                    return lemma_of(past);
+                }
+            }
+        }
+        // The other two shapes also spell plain nouns, but the frequency list has
+        // those and not the verb forms.
+        let could_be_verb = token.starts_with('ب')
+            || SHARED_VERBAL_PREFIXES
+                .iter()
+                .any(|prefix| token.starts_with(prefix));
+        if !could_be_verb || crate::spell::word_frequency(token) > 0 {
+            return None;
+        }
+        if let Some(stem) = token.strip_prefix('ب') {
+            let imperative = lemma_of(stem).filter(|lemma| {
+                let present = self.present_stem(lemma).unwrap_or_default();
+                // `بگو` drops the `ی` of `گوی`.
+                present == stem || present.strip_suffix('ی') == Some(stem)
+            });
+            if imperative.is_some() {
+                return imperative;
+            }
+        }
+        lemma_of(&self.negated_preverb_roots(token)?.past)
+    }
+
+    /// `noun` + `ی`/`م` when the noun is far more common than the verb whose stem it
+    /// spells: `کاری` is `کار` + `ی`, not a person of `کاشت`.
+    ///
+    /// Only for these two: the other endings are mostly verb forms (`کنند`, `دهد`).
+    fn noun_with_clitic<'a>(&self, token: &'a str) -> Option<Cow<'a, str>> {
+        let stem = token.strip_suffix(['ی', 'م'])?;
+        let packed = self.noun_lexicon.get(stem)?;
+        let verb = self.verb_stems.get(stem).and_then(lemma_from_blob)?;
+        let of_verb = infinitive_frequency(verb).max(crate::spell::word_frequency(verb));
+        // Ten times, not just more: `کن` outnumbers `کردن` too, and `کنی` is a verb.
+        (verb != stem && crate::spell::word_frequency(stem) > 10 * of_verb)
+            .then(|| Self::unpack_lemma(packed, stem))
     }
 
     #[inline]

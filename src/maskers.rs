@@ -20,13 +20,15 @@ const OFFENSIVE_WORDS: &str = include_str!("../data/offensive_words.txt");
 /// One list for the crate, both CLIs and the Python package; a new masker is
 /// added here only if it is safe to run on every text. `apply_chain` keeps
 /// the `<URL>`/`<EMAIL>` placeholders out of every later masker's reach, so the later maskers cannot eat them.
+/// `html` runs first: a link inside a tag goes with the tag instead of splitting
+/// it, and an address written with entities (`info&#64;a.co`) is decoded in time.
 pub const DEFAULT_MASKERS: [&str; 10] = [
+    "html",
     "url",
     "email",
     "mention",
     "hashtag",
     "emoji",
-    "html",
     "non_persian",
     "digits",
     "diacritics",
@@ -540,6 +542,11 @@ fn looks_like_tag(content: &str) -> bool {
     if content.starts_with('?') {
         return content.is_ascii();
     }
+    // `<https://a.com>` and `<ali@a.com>` quote an address; they are not tags.
+    let name = content.split_whitespace().next().unwrap_or_default();
+    if name.contains("://") || name.contains('@') || name.starts_with("www.") {
+        return false;
+    }
     let mut quote = None;
     for ch in content.chars() {
         match quote {
@@ -630,8 +637,8 @@ fn text_char(code: u32) -> Option<String> {
     keep.then(|| ch.to_string())
 }
 
-// ponytail: common HTML entities and numeric references only; add the full
-// HTML5 table if real input needs it.
+// ponytail: the entities Persian pages use and numeric references only; add the
+// full HTML5 table if real input needs it.
 fn decode_entity(entity: &str) -> Option<String> {
     let named = match entity {
         "amp" => "&",
@@ -640,6 +647,17 @@ fn decode_entity(entity: &str) -> Option<String> {
         "quot" => "\"",
         "apos" => "'",
         "nbsp" => "\u{00A0}",
+        "zwnj" => "\u{200C}",
+        "zwj" => "\u{200D}",
+        "lrm" => "\u{200E}",
+        "rlm" => "\u{200F}",
+        "laquo" => "«",
+        "raquo" => "»",
+        "ldquo" => "“",
+        "rdquo" => "”",
+        "hellip" => "…",
+        "ndash" => "–",
+        "mdash" => "—",
         _ => "",
     };
     if !named.is_empty() {
@@ -798,6 +816,19 @@ mod tests {
         assert_eq!(mask_urls("«https://a.com»", "<URL>"), "«<URL>»");
         assert_eq!(mask_urls("به https://a.com، برو", "<URL>"), "به <URL>، برو");
         assert_eq!(mask_urls("پایان https://a.com.", "<URL>"), "پایان <URL>.");
+        // A Persian letter before the link is a missing space, not a word.
+        assert_eq!(mask_urls("لینکhttps://a.com/x", "<URL>"), "لینک<URL>");
+        // The link ends where its quote, bracket or Persian punctuation does.
+        for (text, masked) in [
+            ("https://a.com/x،بعد متن", "<URL>،بعد متن"),
+            ("https://a.com؟ بله", "<URL>؟ بله"),
+            ("\"https://a.com\"", "\"<URL>\""),
+            ("[متن](https://a.com)متن", "[متن](<URL>)متن"),
+            ("https://a.org/wiki/A_(b)_c d", "<URL> d"),
+            ("https://a.org/wiki/تهران،_ایران خوب", "<URL> خوب"),
+        ] {
+            assert_eq!(mask_urls(text, "<URL>"), masked);
+        }
         // The masker and the tokenizer scan the same prefixes and the same
         // word-start rule.
         assert_eq!(mask_urls("www.example.com", "<URL>"), "<URL>");
@@ -898,6 +929,32 @@ mod tests {
         assert_eq!(mask_html("<!DOCTYPE html>متن", ""), "متن");
         assert_eq!(mask_html("<?xml version=\"1.0\"?>متن", ""), "متن");
         assert_eq!(mask_html("<!CDATA[ x ]]>متن", ""), "متن");
+    }
+
+    #[test]
+    fn default_chain_reads_markup_before_links() {
+        let ops = DEFAULT_MASKERS.map(|name| MaskOp::from_name(name).unwrap());
+        for (text, masked) in [
+            ("<a href=\"https://a.com\">کتاب</a> خوب", "کتاب  خوب"),
+            ("می&zwnj;روم", "می\u{200C}روم"),
+            ("به info&#64;a.co بزن", "به <EMAIL> بزن"),
+        ] {
+            assert_eq!(apply_chain(text, &ops, None), masked);
+        }
+        assert_eq!(mask_html("علی <ali@a.com>", " "), "علی <ali@a.com>");
+        assert_eq!(
+            mask_html("&laquo;نقل&raquo; <https://a.com>", " "),
+            "«نقل» <https://a.com>"
+        );
+    }
+
+    #[test]
+    fn offensive_words_do_not_hide_or_invent_each_other() {
+        // `سکسی باش` is listed too and runs into `باشد`.
+        assert_eq!(mask_offensive("فیلم سکسی باشد", "*"), "فیلم * باشد");
+        // `کس` is "person" in nearly every text; the phrases stay listed.
+        assert_eq!(mask_offensive("هیچ کس نیامد", "*"), "هیچ کس نیامد");
+        assert_eq!(mask_offensive("کس کردن", "*"), "*");
     }
 
     #[test]

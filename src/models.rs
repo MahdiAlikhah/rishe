@@ -1,7 +1,7 @@
 #![allow(clippy::incompatible_msrv)] // the optional `models` feature requires Rust 1.91 via tract
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ndarray::Array2;
 use rayon::prelude::*;
@@ -310,8 +310,11 @@ fn flush_entity(current: &mut Option<(String, usize, usize, String)>, entities: 
 /// that returns several outputs. Such a pack is loaded per task: the requested
 /// head supplies the labels, the output index and `max_len`, so everything above
 /// this struct sees an ordinary single-task pack.
-#[cfg_attr(feature = "python", pyo3::pyclass(frozen))]
+#[cfg_attr(feature = "python", pyo3::pyclass(frozen, module = "rishe._core"))]
 pub struct ModelPack {
+    /// Absolute path the pack was loaded from; pickling stores this, not the model.
+    #[cfg_attr(not(feature = "python"), allow(dead_code))]
+    pub(crate) path: PathBuf,
     task: String,
     labels: Vec<String>,
     max_len: usize,
@@ -576,6 +579,7 @@ impl ModelPack {
         }
 
         Ok(Self {
+            path: std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
             task,
             labels,
             max_len,

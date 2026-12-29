@@ -102,7 +102,7 @@ Accuracy and single-thread speed on the UD Persian test sets:
 | | Rishe | Hazm 0.12.1 | Shekar 1.8.0 |
 |---|---|---|---|
 | Token F1, Seraji / PerDT | **1.0000** / **0.9989** | 0.9810 / 0.9609 | 0.9992 / 0.9976 |
-| Lemma accuracy, Seraji / PerDT | **0.9557** / **0.9642** | 0.9048 / 0.9009 | 0.8037 / 0.8105 |
+| Lemma accuracy, Seraji / PerDT | **0.9582** / **0.9696** | 0.9048 / 0.9009 | 0.8037 / 0.8105 |
 | Normalize, ms per sentence | **0.0018** | 0.1019 | 0.1000 |
 | Tokenize, ms per sentence | 0.0043 | 0.0058 | 0.0043 |
 

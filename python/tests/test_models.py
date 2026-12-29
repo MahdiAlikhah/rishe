@@ -1,5 +1,6 @@
 import json
 import os
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -291,6 +292,18 @@ class ModelPackTest(unittest.TestCase):
         self.assertEqual(len(result), 6)
         self.assertTrue(all(label in pack.labels() for _, label in result))
         self.assertTrue(any(label != "O" for _, label in result))
+
+    def test_packs_and_their_results_pickle(self):
+        path = str(PACK_ROOT / "pos")
+        text = "کتاب‌های خوب"
+        pack = ModelPack(path)
+        fields = [(token.text, token.tag, token.start, token.end) for token in pack.tags(text)]
+        for tags in (
+            pickle.loads(pickle.dumps(pack.tags(text))),
+            pickle.loads(pickle.dumps(pack)).tags(text),
+            pickle.loads(pickle.dumps(Pipeline(pos_pack=path))).pos(text),
+        ):
+            self.assertEqual([(t.text, t.tag, t.start, t.end) for t in tags], fields)
 
     def test_arabic_letters_get_the_same_tags(self):
         persian = "علی اکبری در تهران زندگی می کند"

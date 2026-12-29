@@ -130,8 +130,8 @@ files, so the lemma comparison is not independent.
 |---|---|---|---|
 | UD-Seraji token F1 (600 sents) | **1.0000** | 0.9810 | surface tokens |
 | UD-PerDT token F1 (1,455 sents) | **0.9989** | 0.9609 | surface tokens |
-| UD-Seraji lemma accuracy (16,021 words) | **0.9557** | 0.9048 | gold tokens in isolation |
-| UD-PerDT lemma accuracy (24,131 words) | **0.9640** | 0.9009 | gold tokens in isolation |
+| UD-Seraji lemma accuracy (16,021 words) | **0.9582** | 0.9048 | gold tokens in isolation |
+| UD-PerDT lemma accuracy (24,131 words) | **0.9696** | 0.9009 | gold tokens in isolation |
 | Normalize speed (1,000 PerDT sents) | **0.0012 ms/sent** | 0.0958 ms/sent | ~80× faster |
 | Tokenize speed (1,000 PerDT sents) | **0.0041 ms/sent** | 0.0057 ms/sent | ~1.4× faster |
 

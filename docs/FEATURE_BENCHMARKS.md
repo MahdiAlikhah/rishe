@@ -227,7 +227,7 @@ Reproduce: `python scripts/benchmark_maskers.py`.
 ## Core accuracy unchanged
 
 The core benchmark is unchanged: token F1 1.0000 / 0.9989 / 0.9028 (Seraji /
-PerDT / PEYMA) and lemma accuracy 0.9557 / 0.9642, with tokenize at ~4.3 µs and
+PerDT / PEYMA) and lemma accuracy 0.9582 / 0.9696, with tokenize at ~4.3 µs and
 the full pipeline at ~29 µs per sentence.
 
 ## Static embeddings

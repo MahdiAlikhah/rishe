@@ -29,6 +29,14 @@ print(model.sentence_similarity("این کتاب خوب است", "کتاب خو�
 print(model.most_similar("کتاب", 5))
 ```
 
+### Pickling and multiprocessing
+
+Results (`ProcessedDoc`, `TaggedToken`, `Entity`, `Dependency`, `JalaliDate`)
+pickle as plain data. `Pipeline`, `ModelPack`, `Embeddings` and
+`SentenceEmbedder` pickle as their settings and absolute paths, and load the
+files again when unpickled, so the files must exist at the same path there. In a
+worker pool, build them once per worker instead of sending them with every task.
+
 ### Embedding file formats
 
 `Embeddings(path)` accepts a word2vec text `.vec` file, a fastText `.vec` file

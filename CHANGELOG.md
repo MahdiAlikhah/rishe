@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Model packs are versioned separately from the crate; their versions are recorded
 in the pack manifest and on the model repository.
 
+## [1.1.7] - 2026-12-29
+
+### Fixed
+
+- **Common words are no longer lemmatized as rare verbs.** `کاری` gave `کاشت`,
+  `روزی` gave `روزید`, `نماند` gave `نمود` and `می‌خوابم` gave `خفت`. `کند` is now
+  `کرد`, and imperatives (`بگو`), negative participles (`نکرده`), forms with a
+  preverb (`برگشتم`) and `‌مان`/`‌تان`/`‌شان` are reduced too. Lemma accuracy on the
+  UD test sets rises from 0.9557 to 0.9582 (Seraji) and from 0.9642 to 0.9696
+  (PerDT). `می‌کشد` now reads as `کشید` ("pull"), not `کشت` ("kill"), which is
+  spelled the same.
+- `stem("است")` returned `اس`.
+- **`mask` finds links typed right after a Persian word** (`لینکhttps://a.com`)
+  and stops them at the closing quote or bracket, or at Persian punctuation. It used to
+  delete the text that followed. Link replacement in `tokenize` changes the same way.
+- **The `offensive` masker** no longer removes `کس` ("person") on its own, and no
+  longer misses a word that starts a longer list entry (`سکسی باشد`).
+- `mask` decodes `&zwnj;`, `&laquo;`, `&raquo;` and eight more HTML entities.
+
+### Changed
+
+- `html` now runs first in `DEFAULT_MASKERS`, so a link inside a tag goes with the
+  tag, and an address written with entities is masked. `<https://a.com>` and
+  `<ali@a.com>` are no longer read as tags.
+
+### Added
+
+- **Results, dates, pipelines, packs and embeddings can be pickled**, so they work
+  with `multiprocessing`. Packs and embeddings are stored as a path, not copied.
+  `ProcessedDoc`, `TaggedToken`, `Entity` and `Dependency` gained constructors.
+
 ## [1.1.6] - 2026-12-25
 
 ### Fixed
@@ -1787,7 +1818,8 @@ Removed in `1.0.0`; each emits `DeprecationWarning` today.
 - Python bindings (abi3) and a Rust core.
 - Benchmark suite and dual MIT/Apache-2.0 licensing.
 
-[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/MahdiAlikhah/rishe/compare/v1.1.3...v1.1.4
